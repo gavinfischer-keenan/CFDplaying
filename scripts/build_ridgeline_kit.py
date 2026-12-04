@@ -415,48 +415,63 @@ def build_vantech_bed_rack(sealed: bool = False) -> trimesh.Trimesh:
 # 6. 5-Gallon Octagonal Hot Water Tank (44.5" L x 7.0" W x 5.75" H, Driver Side)
 # ---------------------------------------------------------------------------
 def build_hot_water_tank() -> trimesh.Trimesh:
-    """5-Gallon octagonal black aluminum hot water tank mounted on driver side of Vantech bed rack."""
+    """5-Gallon octagonal black aluminum hot water tank mounted on driver side of Vantech bed rack.
+    Photo-verified yaw offset (IMG_8629 vs IMG_8630 & IMG_8651):
+      - Front Vantech bar (X=4.10m): outer edge 2.0" inboard of upright (3.5" from GrandTour Lo) -> Y_ctr = -0.645 m
+      - Rear Vantech bar  (X=4.99m): outer edge 5.5" inboard of upright (~1.0" from GrandTour Lo) -> Y_ctr = -0.556 m
+      -> 3.5" lateral shift over 35.0" crossbar spread = +5.71 deg toe-in toward rear!
+    """
     L = 44.5 * IN    # 1.1303 m (measured on IMG_8624 & IMG_8625)
     W = 7.0 * IN     # 0.1778 m (measured on IMG_8626)
     H = 5.75 * IN    # 0.1460 m
     chamfer = 1.55 * IN
 
-    # Centered fore/aft across the two Vantech crossbars (4.10m and 4.99m -> mid 4.545m)
-    x_front = 3.97
-    x_rear = x_front + L  # 5.10 m
-    y_ctr = -0.59         # Driver side (-Y), ~3.5" outboard of GrandTour Lo left edge (-0.43m)
+    x_front_bar = 4.1005
+    x_rear_bar = 4.9895
+    y_front_ctr = -0.645
+    y_rear_ctr = -0.556
+
+    yaw_rad = math.atan2(y_rear_ctr - y_front_ctr, x_rear_bar - x_front_bar)  # +5.71 deg (+0.0997 rad)
+    x_mid = 0.5 * (x_front_bar + x_rear_bar)
+    y_mid = 0.5 * (y_front_ctr + y_rear_ctr)
     z_bot = 1.872         # resting right on top of Vantech crossbars (1.868m)
     z_ctr = z_bot + 0.5 * H
 
+    # Build straight tank centered at local X in [-L/2, +L/2], Y=0, Z=z_ctr, then yaw & translate to (x_mid, y_mid)
     hw = 0.5 * W
     hh = 0.5 * H
     oct_yz = [
-        (y_ctr - hw + chamfer, z_ctr - hh),
-        (y_ctr + hw - chamfer, z_ctr - hh),
-        (y_ctr + hw, z_ctr - hh + chamfer),
-        (y_ctr + hw, z_ctr + hh - chamfer),
-        (y_ctr + hw - chamfer, z_ctr + hh),
-        (y_ctr - hw + chamfer, z_ctr + hh),
-        (y_ctr - hw, z_ctr + hh - chamfer),
-        (y_ctr - hw, z_ctr - hh + chamfer),
+        (-hw + chamfer, z_ctr - hh),
+        (hw - chamfer, z_ctr - hh),
+        (hw, z_ctr - hh + chamfer),
+        (hw, z_ctr + hh - chamfer),
+        (hw - chamfer, z_ctr + hh),
+        (-hw + chamfer, z_ctr + hh),
+        (-hw, z_ctr + hh - chamfer),
+        (-hw, z_ctr - hh + chamfer),
     ]
-    tank_body = _extrude_polygon_x(oct_yz, x_front, x_rear)
+    tank_body = _extrude_polygon_x(oct_yz, -0.5 * L, 0.5 * L)
 
-    # Slight end-cap flanges + mounting straps at both Vantech bars + rear chrome spigot + front fill valve
     parts = [tank_body]
-    for cap_x0, cap_x1 in [(x_front - 0.015, x_front + 0.015), (x_rear - 0.015, x_rear + 0.015)]:
-        oct_cap = [(y_ctr + (py - y_ctr) * 1.04, z_ctr + (pz - z_ctr) * 1.04) for py, pz in oct_yz]
+    for cap_x0, cap_x1 in [(-0.5 * L - 0.015, -0.5 * L + 0.015), (0.5 * L - 0.015, 0.5 * L + 0.015)]:
+        oct_cap = [(py * 1.04, z_ctr + (pz - z_ctr) * 1.04) for py, pz in oct_yz]
         parts.append(_extrude_polygon_x(oct_cap, cap_x0, cap_x1))
 
-    # Front red pressure/fill valve + rear spigot
-    parts.append(_cylinder_between(np.array([x_front + 0.07, y_ctr, z_bot + H]), np.array([x_front + 0.07, y_ctr, z_bot + H + 0.045]), 0.012, 16))
-    parts.append(_cylinder_between(np.array([x_rear - 0.05, y_ctr - hw, z_ctr - 0.02]), np.array([x_rear - 0.05, y_ctr - hw - 0.06, z_ctr - 0.02]), 0.011, 16))
+    # Front red pressure/fill valve + rear chrome spigot
+    parts.append(_cylinder_between(np.array([-0.5 * L + 0.07, 0.0, z_bot + H]), np.array([-0.5 * L + 0.07, 0.0, z_bot + H + 0.045]), 0.012, 16))
+    parts.append(_cylinder_between(np.array([0.5 * L - 0.05, -hw, z_ctr - 0.02]), np.array([0.5 * L - 0.05, -hw - 0.06, z_ctr - 0.02]), 0.011, 16))
 
-    # Mounting L-brackets on the two Vantech crossbars
-    for bx in (4.10, 4.99):
-        parts.append(_box(bx - 0.03, bx + 0.03, y_ctr - hw - 0.015, y_ctr + hw + 0.015, z_bot - 0.010, z_bot + 0.008))
+    tank_local = trimesh.util.concatenate(parts)
+    R = trimesh.transformations.rotation_matrix(yaw_rad, [0, 0, 1])
+    T = trimesh.transformations.translation_matrix([x_mid, y_mid, 0.0])
+    tank_local.apply_transform(T @ R)
 
-    return trimesh.util.concatenate(parts)
+    # Mounting brackets aligned on the two Vantech crossbars
+    brackets = [
+        _box(x_front_bar - 0.03, x_front_bar + 0.03, y_front_ctr - hw - 0.018, y_front_ctr + hw + 0.018, z_bot - 0.010, z_bot + 0.008),
+        _box(x_rear_bar - 0.03, x_rear_bar + 0.03, y_rear_ctr - hw - 0.018, y_rear_ctr + hw + 0.018, z_bot - 0.010, z_bot + 0.008),
+    ]
+    return trimesh.util.concatenate([tank_local] + brackets)
 
 
 # ---------------------------------------------------------------------------
