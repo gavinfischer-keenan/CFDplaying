@@ -2231,7 +2231,6 @@ function bindEvents() {
     if (f === 'u_mag' && !el('v3d-y-slice').value && !el('v3d-z-slice').value) {
       el('v3d-y-slice').value = 'y3_centerline';
     }
-    el('v3d-chk-probes').checked = (f === 'noise_db');
     refreshViewer3DScene();
   });
   for (const id of ['v3d-z-slice', 'v3d-y-slice', 'v3d-chk-truck', 'v3d-chk-truck-solid', 'v3d-chk-wake', 'v3d-chk-hotspots', 'v3d-chk-probes', 'v3d-chk-wire', 'v3d-opacity', 'v3d-contrast']) {
