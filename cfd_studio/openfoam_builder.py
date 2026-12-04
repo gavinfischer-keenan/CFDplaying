@@ -244,7 +244,14 @@ def build_openfoam_case(
         ref_area = round(truck_W * truck_H * 0.82, 4)
 
     mod_bounds = None
-    if mod_meshes:
+    # Only use upper/roof-mounted mods (above 70% of base truck height) for roofRackBox, roof_z slice, and roof probes
+    base_h = float(np.max([m.bounds[1][2] for m in base_meshes])) if base_meshes else truck_H
+    roof_mod_meshes = [m for m in mod_meshes if float(m.bounds[1][2]) > 0.78 * base_h]
+    if roof_mod_meshes:
+        mod_min = np.min([m.bounds[0] for m in roof_mod_meshes], axis=0)
+        mod_max = np.max([m.bounds[1] for m in roof_mod_meshes], axis=0)
+        mod_bounds = (mod_min, mod_max)
+    elif mod_meshes:
         mod_min = np.min([m.bounds[0] for m in mod_meshes], axis=0)
         mod_max = np.max([m.bounds[1] for m in mod_meshes], axis=0)
         mod_bounds = (mod_min, mod_max)
@@ -809,9 +816,12 @@ boundaryField
     }}"""
 
     y_mid = round(0.5 * (float(all_bounds_min[1]) + float(all_bounds_max[1])), 3)
-    z_roof_slice = round(float(all_bounds_max[2]) - 0.15, 3)
-    if mod_bounds is not None:
-        z_roof_slice = round(0.5 * float(mod_bounds[0][2] + mod_bounds[1][2]), 3)
+    z_roof_slice = round(float(all_bounds_max[2]) - 0.14, 3)
+    if roof_mod_meshes:
+        # Slice straight through the roof rack / cargo box / water tank / awning plane above the cab roof
+        z_rack_lo = max(base_h + 0.02, float(np.min([m.bounds[0][2] for m in roof_mod_meshes])))
+        z_rack_hi = float(np.max([m.bounds[1][2] for m in roof_mod_meshes]))
+        z_roof_slice = round(max(base_h + 0.06, 0.5 * (z_rack_lo + z_rack_hi)), 3)
 
     surfaces_fo = f"""
     cuttingPlanes
