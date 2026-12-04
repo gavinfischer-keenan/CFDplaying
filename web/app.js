@@ -449,8 +449,19 @@ async function refreshViewer3DScene() {
         } catch (_) { sdata = null; }
       }
       if (sdata?.rakes) {
+        const legacyMap = {
+          rake_v3_centerline: 'rake_roof',
+          rake_v2_driver_quarter: 'rake_driver_tank',
+          rake_v5_pass_outer: 'rake_pass_awning',
+          rake_h1_underbody: 'rake_lower_nerf',
+          rake_h3_rack_gaps: 'rake_rack_gaps',
+        };
+        const drawn = new Set();
         for (const rkey of activeRakes) {
-          const rake = sdata.rakes[rkey];
+          const actualKey = sdata.rakes[rkey] ? rkey : (legacyMap[rkey] && sdata.rakes[legacyMap[rkey]] ? legacyMap[rkey] : null);
+          if (!actualKey || drawn.has(actualKey)) continue;
+          drawn.add(actualKey);
+          const rake = sdata.rakes[actualKey];
           if (!rake?.lines) continue;
           for (const ln of rake.lines) {
             const g = new THREE.BufferGeometry();
@@ -2339,6 +2350,7 @@ function bindEvents() {
   for (const id of ['v3d-z-slice', 'v3d-y-slice', 'v3d-chk-truck', 'v3d-chk-truck-solid', 'v3d-chk-wake', 'v3d-chk-hotspots', 'v3d-chk-probes', 'v3d-chk-wire', 'v3d-opacity', 'v3d-contrast']) {
     el(id)?.addEventListener('change', refreshViewer3DScene);
   }
+  el('v3d-contrast')?.addEventListener('input', refreshViewer3DScene);
   document.querySelectorAll('.v3d-rake-chk').forEach(c => c.addEventListener('change', refreshViewer3DScene));
   el('v3d-rakes-all')?.addEventListener('click', () => {
     document.querySelectorAll('.v3d-rake-chk').forEach(c => { c.checked = true; });
