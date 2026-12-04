@@ -341,9 +341,147 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
   border: 1px solid var(--border);
   border-radius: 8px;
   overflow: hidden;
+  transition: border-color 0.15s, transform 0.15s;
 }
-.render-card img { width: 100%; display: block; }
-.render-caption { padding: 8px 12px; font-size: 12px; color: #cbd5e1; border-top: 1px solid var(--border); }
+.render-card:hover { border-color: var(--accent); }
+.render-img-wrap { position: relative; cursor: zoom-in; overflow: hidden; }
+.render-img-wrap img { width: 100%; display: block; transition: transform 0.2s ease; }
+.render-img-wrap:hover img { transform: scale(1.015); }
+.render-zoom-tag {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  background: rgba(9, 13, 20, 0.82);
+  color: #e2e8f0;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+}
+.render-caption {
+  padding: 8px 12px;
+  font-size: 12px;
+  color: #cbd5e1;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Modal Backdrops & Image Lightbox */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(5, 8, 14, 0.92);
+  backdrop-filter: blur(6px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  animation: fadeIn 0.14s ease-out;
+}
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+.lightbox-inner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  max-width: 98vw;
+  max-height: 90vh;
+}
+.lightbox-figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: zoom-out;
+}
+.lightbox-figure img {
+  max-width: 90vw;
+  max-height: 83vh;
+  object-fit: contain;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
+  background: #0d1117;
+}
+.lightbox-figure figcaption {
+  margin-top: 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #f1f5f9;
+  text-align: center;
+}
+.lightbox-nav {
+  background: rgba(26, 34, 51, 0.85);
+  color: #e2e8f0;
+  border: 1px solid var(--border);
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
+  font-size: 18px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.lightbox-nav:hover { border-color: var(--accent); color: var(--accent); }
+.lightbox-hint { margin-top: 8px; font-size: 11.5px; color: var(--muted); }
+
+/* Interactive 3D Field Viewer Modal */
+.viewer3d-shell {
+  width: 96vw;
+  height: 93vh;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.75);
+}
+.viewer3d-topbar, .viewer3d-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 14px;
+  background: #0f1522;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.viewer3d-footer {
+  border-bottom: none;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+.viewer3d-title-wrap { display: flex; align-items: center; gap: 8px; }
+.viewer3d-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.v3d-inline { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.v3d-inline select { width: auto; padding: 4px 8px; font-size: 12px; }
+.viewer3d-canvas-wrap { flex: 1; position: relative; min-height: 0; display: flex; }
+
+.v3d-colorbar {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  background: rgba(11, 15, 23, 0.88);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  min-width: 230px;
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}
+.v3d-cb-title { font-size: 11.5px; font-weight: 700; color: #f1f5f9; margin-bottom: 6px; }
+.v3d-cb-bar { height: 12px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.15); }
+.v3d-cb-ticks { display: flex; justify-content: space-between; font-size: 11px; color: #cbd5e1; margin-top: 4px; font-family: ui-monospace, monospace; }
 
 /* Acoustics */
 .whistle-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }

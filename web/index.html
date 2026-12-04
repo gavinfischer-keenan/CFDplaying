@@ -299,7 +299,13 @@
 
         <!-- Flow & Broadband Noise Visuals -->
         <div class="card">
-          <h3>Flow Field, Pressure &amp; Broadband Noise Source Visualizations</h3>
+          <div class="card-header">
+            <h3>Flow Field, Pressure &amp; Broadband Noise Source Visualizations</h3>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span class="hint">Click any picture to blow up · Click 3D viewer to spin</span>
+              <button type="button" class="btn-primary hidden" id="btn-launch-3d-viewer">Launch Interactive 3D Spin Viewer</button>
+            </div>
+          </div>
           <div id="res-renders-grid" class="renders-grid"></div>
         </div>
 
@@ -358,6 +364,80 @@
       </div>
     </section>
   </main>
+
+  <!-- IMAGE LIGHTBOX MODAL (Click picture to blow up, click again to shrink) -->
+  <div id="img-lightbox" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="lightbox-inner">
+      <button type="button" class="lightbox-nav prev" id="lb-prev" title="Previous (Left Arrow)">&#10094;</button>
+      <figure class="lightbox-figure" id="lb-figure" title="Click image to shrink back down">
+        <img id="lb-img" src="" alt="Expanded CFD render" />
+        <figcaption id="lb-caption"></figcaption>
+      </figure>
+      <button type="button" class="lightbox-nav next" id="lb-next" title="Next (Right Arrow)">&#10095;</button>
+    </div>
+    <div class="lightbox-hint">Click image or press Esc to shrink back down · ← / → to browse</div>
+  </div>
+
+  <!-- INTERACTIVE 3D FIELD VIEWER MODAL (Spin 3D Surface Cp, Velocity & Noise Slices) -->
+  <div id="viewer3d-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="viewer3d-shell">
+      <div class="viewer3d-topbar">
+        <div class="viewer3d-title-wrap">
+          <span class="badge badge-cyan">3D INTERACTIVE VIEWER</span>
+          <strong id="v3d-title">3D Field Viewer</strong>
+          <span id="v3d-status" class="hint"></span>
+        </div>
+        <div class="viewer3d-controls">
+          <label class="v3d-inline">
+            <span>Field:</span>
+            <select id="v3d-field">
+              <option value="cp">Pressure Cp [-]</option>
+              <option value="u_mag">Velocity |U| [m/s]</option>
+              <option value="noise_db">Broadband Wind Noise [dB]</option>
+            </select>
+          </label>
+          <label class="inline-check"><input type="checkbox" id="v3d-chk-truck" checked /> Truck Surface</label>
+          <label class="inline-check"><input type="checkbox" id="v3d-chk-truck-solid" /> Solid Truck</label>
+          <label class="inline-check"><input type="checkbox" id="v3d-chk-y0" /> Centerline Slice</label>
+          <label class="inline-check"><input type="checkbox" id="v3d-chk-roof" /> Roof/Rack Slice</label>
+          <label class="inline-check"><input type="checkbox" id="v3d-chk-probes" checked /> Mics</label>
+          <label class="inline-check"><input type="checkbox" id="v3d-chk-wire" /> Wire</label>
+          <label class="v3d-inline">
+            <span>Slice α:</span>
+            <input type="range" id="v3d-opacity" min="0.2" max="1" step="0.05" value="0.92" style="width:70px;" />
+          </label>
+          <button type="button" class="btn-danger" id="v3d-close">Close (Esc)</button>
+        </div>
+      </div>
+
+      <div class="viewer3d-canvas-wrap">
+        <div id="v3d-canvas-host" class="three-host"></div>
+
+        <!-- Floating Colorbar Legend -->
+        <div class="v3d-colorbar" id="v3d-colorbar">
+          <div class="v3d-cb-title" id="v3d-cb-title">Surface Pressure Cp</div>
+          <div class="v3d-cb-bar" id="v3d-cb-bar"></div>
+          <div class="v3d-cb-ticks">
+            <span id="v3d-cb-min">-1.2</span>
+            <span id="v3d-cb-mid">-0.1</span>
+            <span id="v3d-cb-max">1.0</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="viewer3d-footer">
+        <span>Left-drag: Spin 360° · Right-drag: Pan · Scroll: Zoom · WIND → +X</span>
+        <div class="vp-actions">
+          <button type="button" class="btn-xs" data-v3d-cam="iso">Iso Front</button>
+          <button type="button" class="btn-xs" data-v3d-cam="iso_rear">Iso Rear</button>
+          <button type="button" class="btn-xs" data-v3d-cam="side">Side</button>
+          <button type="button" class="btn-xs" data-v3d-cam="top">Top</button>
+          <button type="button" class="btn-xs" data-v3d-cam="front">Front</button>
+          <button type="button" class="btn-xs" data-v3d-cam="roof">Roof Rack Zoom</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="/app.js"></script>
 </body>

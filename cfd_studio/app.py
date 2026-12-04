@@ -52,6 +52,7 @@ from .geometry import (
     slugify,
 )
 from .openfoam_builder import PRESETS, compute_default_probes
+from .postprocess import extract_surface_3d_payload, list_available_3d_surfaces
 from .runner import RUNNER
 
 app = FastAPI(title="TruckCFD Studio", version="0.1.0")
@@ -498,6 +499,35 @@ def api_get_run_file(run_id: str, subpath: str) -> FileResponse:
     if not str(target).startswith(str(base)) or not target.exists():
         raise HTTPException(status_code=404, detail="Render or audio file not found")
     return FileResponse(str(target))
+
+
+@app.get("/api/runs/{run_id}/field3d/surfaces")
+def api_list_3d_surfaces(run_id: str) -> dict[str, Any]:
+    run = get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return {"surfaces": list_available_3d_surfaces(Path(run["case_dir"]))}
+
+
+@app.get("/api/runs/{run_id}/field3d/{surface_name}")
+def api_get_3d_field(
+    run_id: str,
+    surface_name: str,
+    field: str = Query("cp"),
+    clip: bool = Query(True),
+) -> dict[str, Any]:
+    run = get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    case_dir = Path(run["case_dir"])
+    meta_path = case_dir / "case_meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    try:
+        return extract_surface_3d_payload(case_dir, surface_name, field, meta, clip_slices=clip)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/compare")

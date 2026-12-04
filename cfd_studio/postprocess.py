@@ -524,3 +524,146 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
 
     (case_dir / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     return metrics
+
+
+def list_available_3d_surfaces(case_dir: Path) -> list[str]:
+    """Return available 3D VTK/VTP cuttingPlane/patch surface names for interactive viewing."""
+    cp_dir = _find_latest_cutting_planes(case_dir)
+    if not cp_dir:
+        return []
+    out = []
+    for name in ("truck_surface", "centerline_y0", "roof_z"):
+        if _find_surface_file(cp_dir, name) is not None:
+            out.append(name)
+    return out
+
+
+def extract_surface_3d_payload(
+    case_dir: Path,
+    surface_name: str,
+    field: str,
+    meta: dict[str, Any],
+    clip_slices: bool = True,
+) -> dict[str, Any]:
+    """Extract a compact triangulated, vertex-colored 3D mesh payload for Three.js WebGL viewing."""
+    import base64
+    import pyvista as pv
+
+    if surface_name not in ("truck_surface", "centerline_y0", "roof_z"):
+        raise ValueError(f"Unknown surface '{surface_name}'")
+
+    cp_dir = _find_latest_cutting_planes(case_dir)
+    if not cp_dir:
+        raise FileNotFoundError("No 3D surface data found for this run")
+    surf_path = _find_surface_file(cp_dir, surface_name)
+    if not surf_path:
+        raise FileNotFoundError(f"Surface '{surface_name}' not available for this run")
+
+    mesh = pv.read(str(surf_path))
+    if mesh.n_points < 3 or mesh.n_cells < 1:
+        raise ValueError(f"Surface '{surface_name}' is empty")
+
+    # Clip huge wind-tunnel cutting planes cleanly to the near-truck region for 3D inspection
+    if clip_slices and surface_name in ("centerline_y0", "roof_z"):
+        bmin = meta["truck_bounds_min"]
+        bmax = meta["truck_bounds_max"]
+        L = float(meta["truck_length_m"])
+        W = float(meta["truck_width_m"])
+        H = float(meta["truck_height_m"])
+        dom_zmin = float(meta["domain_bounds"]["min"][2])
+        clip_box = (
+            bmin[0] - 0.65 * L,
+            bmax[0] + 1.35 * L,
+            bmin[1] - 0.85 * W,
+            bmax[1] + 0.85 * W,
+            dom_zmin - 0.05,
+            bmax[2] + 0.95 * H,
+        )
+        clipped = mesh.clip_box(clip_box, invert=False)
+        if clipped.n_cells > 0:
+            mesh = clipped
+
+    # Ensure point data & triangles
+    if len(mesh.point_data.keys()) == 0 and len(mesh.cell_data.keys()) > 0:
+        mesh = mesh.cell_data_to_point_data()
+    tri = mesh.extract_surface().triangulate() if not isinstance(mesh, pv.PolyData) else mesh.triangulate()
+
+    # Cap triangles at ~160k for instant WebGL loading on ultra-fine meshes
+    if tri.n_cells > 160_000:
+        reduction = min(0.9, 1.0 - (140_000.0 / tri.n_cells))
+        try:
+            tri = tri.decimate_pro(reduction, preserve_topology=False)
+        except Exception:
+            pass
+
+    pts = np.asarray(tri.points, dtype=np.float32)
+    faces_raw = np.asarray(tri.faces, dtype=np.int64).reshape(-1, 4)
+    indices = faces_raw[:, 1:4].astype(np.uint32).ravel()
+
+    speed_ms = float(meta.get("speed_ms", 31.29))
+    cmap_name = "coolwarm"
+    unit = "Cp [-]"
+    label = "Pressure Coefficient Cp"
+    vmin, vmax = -1.2, 1.0
+
+    if field == "solid":
+        rgb = np.full((len(pts), 3), [120, 134, 154], dtype=np.uint8)
+        cmap_stops = ["#78869a", "#78869a"]
+        unit = ""
+        label = "Solid Truck Geometry"
+        vmin, vmax = 0.0, 1.0
+    else:
+        if field == "u_mag" and "U" in tri.point_data:
+            vals = np.linalg.norm(np.asarray(tri.point_data["U"], dtype=np.float64), axis=1)
+            cmap_name = "turbo"
+            vmin, vmax = 0.0, round(speed_ms * 1.45, 2)
+            unit = "m/s"
+            label = "Velocity Magnitude |U|"
+        elif field == "noise_db" and "k" in tri.point_data and "omega" in tri.point_data:
+            vals = compute_proudman_acoustic_power_db(
+                np.asarray(tri.point_data["k"], dtype=np.float64),
+                np.asarray(tri.point_data["omega"], dtype=np.float64),
+            )
+            cmap_name = "inferno"
+            vmax = round(max(65.0, float(np.percentile(vals, 99.5))), 1)
+            vmin = round(max(0.0, vmax - 45.0), 1)
+            unit = "dB"
+            label = "Broadband Wind Noise Lw"
+        elif "p" in tri.point_data:
+            vals = np.asarray(tri.point_data["p"], dtype=np.float64) / max(0.5 * speed_ms ** 2, 1e-6)
+            cmap_name = "coolwarm"
+            vmin, vmax = -1.2, 1.0
+            unit = "Cp"
+            label = "Surface Pressure Coefficient Cp"
+        else:
+            vals = np.zeros(len(pts), dtype=np.float64)
+
+        cmap = plt.get_cmap(cmap_name)
+        norm = np.clip((vals - vmin) / max(vmax - vmin, 1e-9), 0.0, 1.0)
+        rgba = cmap(norm)
+        rgb = np.clip(rgba[:, :3] * 255.0, 0, 255).astype(np.uint8)
+        # 9 hex color stops for CSS legend bar
+        stops_rgba = cmap(np.linspace(0.0, 1.0, 9))
+        cmap_stops = [
+            "#{:02x}{:02x}{:02x}".format(int(c[0] * 255), int(c[1] * 255), int(c[2] * 255))
+            for c in stops_rgba
+        ]
+
+    b = tri.bounds
+    return {
+        "surface": surface_name,
+        "field": field,
+        "label": label,
+        "unit": unit,
+        "vmin": vmin,
+        "vmax": vmax,
+        "cmap_stops": cmap_stops,
+        "n_vertices": int(len(pts)),
+        "n_triangles": int(len(indices) // 3),
+        "bounds": [round(float(x), 4) for x in b],
+        "probes": meta.get("probes", []),
+        "positions_b64": base64.b64encode(pts.tobytes()).decode("ascii"),
+        "indices_b64": base64.b64encode(indices.tobytes()).decode("ascii"),
+        "colors_b64": base64.b64encode(rgb.tobytes()).decode("ascii"),
+    }
+

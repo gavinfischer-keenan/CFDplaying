@@ -11,7 +11,315 @@ const state = {
   runs: [],
   activeLogRunId: null,
   probes: [],
+  activeResultRun: null,
+  activeResultSurfaces: [],
+  lightboxItems: [],
+  lightboxIndex: 0,
 };
+
+// ---------- Image Lightbox (Click to Blow Up / Click to Shrink) ----------
+function openLightbox(items, startIdx = 0) {
+  if (!items || !items.length) return;
+  state.lightboxItems = items;
+  state.lightboxIndex = Math.max(0, Math.min(startIdx, items.length - 1));
+  updateLightboxView();
+  el('img-lightbox').classList.remove('hidden');
+}
+
+function updateLightboxView() {
+  const item = state.lightboxItems[state.lightboxIndex];
+  if (!item) return;
+  el('lb-img').src = item.src;
+  el('lb-caption').textContent = `${item.caption} (${state.lightboxIndex + 1} / ${state.lightboxItems.length})`;
+  const multi = state.lightboxItems.length > 1;
+  el('lb-prev').classList.toggle('hidden', !multi);
+  el('lb-next').classList.toggle('hidden', !multi);
+}
+
+function closeLightbox() {
+  el('img-lightbox').classList.add('hidden');
+}
+
+// ---------- Interactive 3D Field Viewer Modal ----------
+const v3d = {
+  initialized: false,
+  scene: null,
+  camera: null,
+  renderer: null,
+  controls: null,
+  meshGroup: null,
+  probeGroup: null,
+  runId: null,
+  runName: '',
+  cache: new Map(),
+  lastBounds: null,
+  active: false,
+};
+
+function decodeB64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function initViewer3D() {
+  if (v3d.initialized) return;
+  const host = el('v3d-canvas-host');
+  v3d.scene = new THREE.Scene();
+  v3d.scene.background = new THREE.Color(0x090d14);
+
+  v3d.camera = new THREE.PerspectiveCamera(42, host.clientWidth / Math.max(host.clientHeight, 1), 0.05, 250);
+  v3d.camera.up.set(0, 0, 1);
+  v3d.camera.position.set(-4.8, -5.0, 2.7);
+
+  v3d.renderer = new THREE.WebGLRenderer({ antialias: true });
+  v3d.renderer.setPixelRatio(window.devicePixelRatio);
+  v3d.renderer.setSize(host.clientWidth, host.clientHeight);
+  host.appendChild(v3d.renderer.domElement);
+
+  v3d.controls = new OrbitControls(v3d.camera, v3d.renderer.domElement);
+  v3d.controls.enableDamping = true;
+  v3d.controls.dampingFactor = 0.08;
+  v3d.controls.target.set(2.5, 0, 1.0);
+
+  // Clean neutral lighting so vertex colormap colors stay vivid & readable
+  v3d.scene.add(new THREE.HemisphereLight(0xffffff, 0x475569, 1.35));
+  const dl1 = new THREE.DirectionalLight(0xffffff, 0.85);
+  dl1.position.set(-6, -8, 12);
+  v3d.scene.add(dl1);
+  const dl2 = new THREE.DirectionalLight(0xe2e8f0, 0.55);
+  dl2.position.set(10, 9, 6);
+  v3d.scene.add(dl2);
+
+  // Ground grid on Z=0
+  const grid = new THREE.GridHelper(22, 44, 0x334155, 0x1e293b);
+  grid.rotation.x = Math.PI / 2;
+  grid.position.set(2.5, 0, 0);
+  v3d.scene.add(grid);
+
+  // Wind direction arrows (+X)
+  for (const y of [-1.2, 0, 1.2]) {
+    const arrow = new THREE.ArrowHelper(
+      new THREE.Vector3(1, 0, 0),
+      new THREE.Vector3(-2.3, y, 1.1),
+      1.35,
+      0x38bdf8,
+      0.32,
+      0.16
+    );
+    v3d.scene.add(arrow);
+  }
+
+  v3d.meshGroup = new THREE.Group();
+  v3d.probeGroup = new THREE.Group();
+  v3d.scene.add(v3d.meshGroup);
+  v3d.scene.add(v3d.probeGroup);
+
+  window.addEventListener('resize', () => {
+    if (!v3d.active) return;
+    const w = host.clientWidth;
+    const h = Math.max(host.clientHeight, 1);
+    v3d.camera.aspect = w / h;
+    v3d.camera.updateProjectionMatrix();
+    v3d.renderer.setSize(w, h);
+  });
+
+  function loop() {
+    requestAnimationFrame(loop);
+    if (!v3d.active) return;
+    v3d.controls.update();
+    v3d.renderer.render(v3d.scene, v3d.camera);
+  }
+  loop();
+  v3d.initialized = true;
+}
+
+function setV3DCamera(mode) {
+  const b = v3d.lastBounds || [0, 5.3, -1.1, 1.1, 0, 2.2];
+  const cx = 0.5 * (b[0] + b[1]);
+  const cy = 0.5 * (b[2] + b[3]);
+  const cz = 0.5 * (b[4] + b[5]);
+  const L = Math.max(b[1] - b[0], 3.0);
+  v3d.controls.target.set(cx, cy, cz);
+
+  if (mode === 'iso_rear') v3d.camera.position.set(cx + L * 1.1, cy - L * 0.95, cz + L * 0.55);
+  else if (mode === 'side') v3d.camera.position.set(cx, cy - L * 1.45, cz + 0.15);
+  else if (mode === 'top') v3d.camera.position.set(cx, cy - 0.01, cz + L * 1.5);
+  else if (mode === 'front') v3d.camera.position.set(cx - L * 1.35, cy, cz + 0.25);
+  else if (mode === 'roof') {
+    v3d.controls.target.set(cx, cy, b[5] - 0.15);
+    v3d.camera.position.set(cx - L * 0.55, cy - L * 0.55, b[5] + 0.85);
+  } else {
+    v3d.camera.position.set(cx - L * 1.05, cy - L * 0.95, cz + L * 0.52);
+  }
+  v3d.controls.update();
+}
+
+async function fetchV3DSurface(runId, surfaceName, field) {
+  const key = `${runId}:${surfaceName}:${field}`;
+  if (v3d.cache.has(key)) return v3d.cache.get(key);
+  const data = await api(`/api/runs/${runId}/field3d/${surfaceName}?field=${encodeURIComponent(field)}&clip=true`);
+  v3d.cache.set(key, data);
+  return data;
+}
+
+function buildMeshFromPayload(payload, { flatLit = false, opacity = 1.0, wireframe = false } = {}) {
+  const posBytes = decodeB64ToBytes(payload.positions_b64);
+  const idxBytes = decodeB64ToBytes(payload.indices_b64);
+  const colBytes = decodeB64ToBytes(payload.colors_b64);
+
+  const positions = new Float32Array(posBytes.buffer, posBytes.byteOffset, posBytes.byteLength / 4);
+  const indices = new Uint32Array(idxBytes.buffer, idxBytes.byteOffset, idxBytes.byteLength / 4);
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(colBytes, 3, true));
+  geom.setIndex(new THREE.BufferAttribute(indices, 1));
+  geom.computeVertexNormals();
+
+  const mat = flatLit
+    ? new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        transparent: opacity < 0.99,
+        opacity,
+        wireframe,
+      })
+    : new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.45,
+        metalness: 0.15,
+        side: THREE.DoubleSide,
+        transparent: opacity < 0.99,
+        opacity,
+        wireframe,
+      });
+
+  return new THREE.Mesh(geom, mat);
+}
+
+async function refreshViewer3DScene() {
+  if (!v3d.runId || !v3d.initialized) return;
+  const statusEl = el('v3d-status');
+  statusEl.textContent = 'Loading 3D CFD surface...';
+
+  const field = el('v3d-field').value;
+  const showTruck = el('v3d-chk-truck').checked;
+  const solidTruck = el('v3d-chk-truck-solid').checked;
+  const showY0 = el('v3d-chk-y0').checked;
+  const showRoof = el('v3d-chk-roof').checked;
+  const showProbes = el('v3d-chk-probes').checked;
+  const wireframe = el('v3d-chk-wire').checked;
+  const sliceAlpha = parseFloat(el('v3d-opacity').value || '0.92');
+
+  // Clear previous meshes
+  while (v3d.meshGroup.children.length) {
+    const o = v3d.meshGroup.children.pop();
+    o.geometry?.dispose();
+    o.material?.dispose();
+  }
+  while (v3d.probeGroup.children.length) {
+    const o = v3d.probeGroup.children.pop();
+    o.geometry?.dispose();
+    o.material?.dispose();
+  }
+
+  let legendPayload = null;
+  let probesList = [];
+  let totalTris = 0;
+
+  try {
+    const tasks = [];
+    if (showTruck) {
+      // On the truck wall, velocity is no-slip (0), so default truck surface to Cp unless user requests noise_db or solid
+      const truckField = solidTruck ? 'solid' : (field === 'u_mag' ? 'cp' : field);
+      tasks.push({ name: 'truck_surface', field: truckField, isSlice: false });
+    }
+    if (showY0) tasks.push({ name: 'centerline_y0', field, isSlice: true });
+    if (showRoof) tasks.push({ name: 'roof_z', field, isSlice: true });
+
+    const payloads = await Promise.all(
+      tasks.map(t => fetchV3DSurface(v3d.runId, t.name, t.field).then(p => ({ ...t, payload: p })).catch(() => null))
+    );
+
+    for (const item of payloads) {
+      if (!item) continue;
+      const p = item.payload;
+      const mesh = buildMeshFromPayload(p, {
+        flatLit: item.isSlice,
+        opacity: item.isSlice ? sliceAlpha : 1.0,
+        wireframe,
+      });
+      v3d.meshGroup.add(mesh);
+      totalTris += p.n_triangles;
+      if (item.name === 'truck_surface') v3d.lastBounds = p.bounds;
+      else if (!v3d.lastBounds) v3d.lastBounds = p.bounds;
+      if (p.probes?.length) probesList = p.probes;
+      if (item.field !== 'solid') legendPayload = p;
+    }
+
+    if (showProbes && probesList.length) {
+      for (const pr of probesList) {
+        const s = new THREE.Mesh(
+          new THREE.SphereGeometry(0.06, 16, 16),
+          new THREE.MeshBasicMaterial({ color: 0xf43f5e })
+        );
+        s.position.set(pr.pos[0], pr.pos[1], pr.pos[2]);
+        v3d.probeGroup.add(s);
+      }
+    }
+
+    // Update Colorbar Legend
+    if (legendPayload) {
+      el('v3d-colorbar').classList.remove('hidden');
+      el('v3d-cb-title').textContent = `${legendPayload.label} [${legendPayload.unit}]`;
+      el('v3d-cb-bar').style.background = `linear-gradient(90deg, ${legendPayload.cmap_stops.join(', ')})`;
+      const mid = 0.5 * (legendPayload.vmin + legendPayload.vmax);
+      el('v3d-cb-min').textContent = legendPayload.vmin.toFixed(2);
+      el('v3d-cb-mid').textContent = mid.toFixed(2);
+      el('v3d-cb-max').textContent = legendPayload.vmax.toFixed(2);
+    } else {
+      el('v3d-colorbar').classList.add('hidden');
+    }
+
+    statusEl.textContent = `${(totalTris / 1000).toFixed(1)}k triangles rendered`;
+  } catch (err) {
+    statusEl.textContent = `Error: ${err.message}`;
+  }
+}
+
+async function open3DViewer(runId, runName, opts = {}) {
+  v3d.runId = runId;
+  v3d.runName = runName;
+  v3d.lastBounds = null;
+  v3d.active = true;
+
+  el('v3d-title').textContent = runName || '3D CFD Field Viewer';
+  el('v3d-field').value = opts.field || 'cp';
+  el('v3d-chk-truck').checked = opts.showTruck ?? true;
+  el('v3d-chk-truck-solid').checked = opts.solidTruck ?? false;
+  el('v3d-chk-y0').checked = opts.showY0 ?? false;
+  el('v3d-chk-roof').checked = opts.showRoof ?? false;
+  el('v3d-chk-probes').checked = true;
+  el('v3d-chk-wire').checked = false;
+
+  el('viewer3d-modal').classList.remove('hidden');
+  initViewer3D();
+  // Resize after modal becomes visible
+  const host = el('v3d-canvas-host');
+  v3d.camera.aspect = host.clientWidth / Math.max(host.clientHeight, 1);
+  v3d.camera.updateProjectionMatrix();
+  v3d.renderer.setSize(host.clientWidth, host.clientHeight);
+
+  await refreshViewer3DScene();
+  setV3DCamera(opts.cam || 'iso');
+}
+
+function close3DViewer() {
+  v3d.active = false;
+  el('viewer3d-modal').classList.add('hidden');
+}
 
 const MOD_COLORS = [0xf59e0b, 0x38bdf8, 0xa78bfa, 0x22c55e, 0xf43f5e, 0xe879f9];
 
@@ -525,7 +833,16 @@ async function loadRunDetails(runId) {
     }, { displayModeBar: false, responsive: true });
   }
 
-  // Renders Gallery
+  // Renders Gallery (click any picture to blow up; click 3D Surface Cp or "Spin in 3D" to launch interactive 3D viewer)
+  state.activeResultRun = run;
+  let avail3d = [];
+  try {
+    const s3d = await api(`/api/runs/${runId}/field3d/surfaces`);
+    avail3d = s3d.surfaces || [];
+  } catch (_) {}
+  state.activeResultSurfaces = avail3d;
+  el('btn-launch-3d-viewer').classList.toggle('hidden', !avail3d.length);
+
   const renderLabels = {
     centerline_velocity: 'Centerline Velocity Magnitude (Side View + Virtual Mics)',
     centerline_cp: 'Centerline Pressure Coefficient Cp (Stagnation & Suction)',
@@ -533,14 +850,70 @@ async function loadRunDetails(runId) {
     roof_plan_velocity: 'Top-Down Roof / Rack Slice Velocity',
     surface_cp: '3D Truck Surface Pressure Cp',
   };
+  const render3dPresets = {
+    surface_cp: { field: 'cp', showTruck: true, solidTruck: false, showY0: false, showRoof: false, cam: 'iso' },
+    centerline_velocity: { field: 'u_mag', showTruck: true, solidTruck: true, showY0: true, showRoof: false, cam: 'side' },
+    centerline_cp: { field: 'cp', showTruck: true, solidTruck: false, showY0: true, showRoof: false, cam: 'iso' },
+    centerline_noise: { field: 'noise_db', showTruck: true, solidTruck: true, showY0: true, showRoof: false, cam: 'iso' },
+    roof_plan_velocity: { field: 'u_mag', showTruck: true, solidTruck: true, showY0: false, showRoof: true, cam: 'roof' },
+  };
+
   const renders = m.renders || {};
+  const entries = Object.entries(renders);
+  const lightboxItems = entries.map(([key, file]) => ({
+    src: `/api/runs/${runId}/files/${file}`,
+    caption: renderLabels[key] || key,
+  }));
+
   const rg = el('res-renders-grid');
-  rg.innerHTML = Object.entries(renders).map(([key, file]) => `
-    <div class="render-card">
-      <img src="/api/runs/${runId}/files/${file}" alt="${key}" loading="lazy" />
-      <div class="render-caption">${renderLabels[key] || key}</div>
-    </div>
-  `).join('') || '<div class="empty-state">No flow renders generated for this run.</div>';
+  if (!entries.length) {
+    rg.innerHTML = '<div class="empty-state">No flow renders generated for this run.</div>';
+  } else {
+    rg.innerHTML = entries.map(([key, file], idx) => {
+      const is3dPrimary = key === 'surface_cp' && avail3d.includes('truck_surface');
+      const has3d = avail3d.length > 0 && render3dPresets[key];
+      const tag = is3dPrimary ? '3D Interactive · Click to Spin ⟳' : 'Click to Zoom ⤢';
+      return `
+        <div class="render-card">
+          <div class="render-img-wrap" data-idx="${idx}" data-key="${key}" data-primary3d="${is3dPrimary ? '1' : '0'}">
+            <img src="/api/runs/${runId}/files/${file}" alt="${key}" loading="lazy" />
+            <span class="render-zoom-tag">${tag}</span>
+          </div>
+          <div class="render-caption">
+            <span>${renderLabels[key] || key}</span>
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              ${is3dPrimary ? `<button type="button" class="btn-xs btn-zoom-2d" data-idx="${idx}">2D Zoom</button>` : ''}
+              ${has3d ? `<button type="button" class="btn-xs btn-spin-3d" data-key="${key}">Spin in 3D ⟳</button>` : ''}
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    rg.querySelectorAll('.render-img-wrap').forEach(wrap => {
+      wrap.addEventListener('click', () => {
+        const key = wrap.dataset.key;
+        const idx = parseInt(wrap.dataset.idx, 10);
+        if (wrap.dataset.primary3d === '1') {
+          open3DViewer(runId, run.name, render3dPresets[key]);
+        } else {
+          openLightbox(lightboxItems, idx);
+        }
+      });
+    });
+    rg.querySelectorAll('.btn-zoom-2d').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openLightbox(lightboxItems, parseInt(btn.dataset.idx, 10));
+      });
+    });
+    rg.querySelectorAll('.btn-spin-3d').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        open3DViewer(runId, run.name, render3dPresets[btn.dataset.key]);
+      });
+    });
+  }
 
   // Aeroacoustics Lab
   renderAcousticsSection(runId, ac);
@@ -681,19 +1054,58 @@ async function runCompare() {
     el('cmp-acoustics-chart').innerHTML = '<div class="empty-state">Overlay available when both runs are Whistle Hunter transient acoustic runs.</div>';
   }
 
-  // Side-by-side centerline velocity + noise maps
-  const imgs = [];
-  for (const key of ['centerline_velocity', 'centerline_noise']) {
+  // Side-by-side centerline velocity + noise + surface Cp maps (all click-to-zoom + Spin in 3D!)
+  const cmpItems = [];
+  const cmpCards = [];
+  for (const key of ['centerline_velocity', 'centerline_noise', 'surface_cp']) {
     const fb = data.baseline.metrics.renders?.[key];
     const fm = data.mod.metrics.renders?.[key];
     if (fb && fm) {
-      imgs.push(`
-        <div class="render-card"><img src="/api/runs/${baseId}/files/${fb}" /><div class="render-caption">Baseline: ${data.baseline.name} (${key})</div></div>
-        <div class="render-card"><img src="/api/runs/${modId}/files/${fm}" /><div class="render-caption">Mod: ${data.mod.name} (${key})</div></div>
+      const idxB = cmpItems.length;
+      cmpItems.push({ src: `/api/runs/${baseId}/files/${fb}`, caption: `Baseline: ${data.baseline.name} (${key})` });
+      const idxM = cmpItems.length;
+      cmpItems.push({ src: `/api/runs/${modId}/files/${fm}`, caption: `Mod: ${data.mod.name} (${key})` });
+      cmpCards.push(`
+        <div class="render-card">
+          <div class="render-img-wrap cmp-zoom" data-idx="${idxB}">
+            <img src="/api/runs/${baseId}/files/${fb}" />
+            <span class="render-zoom-tag">Click to Zoom ⤢</span>
+          </div>
+          <div class="render-caption">
+            <span>Baseline: ${data.baseline.name} (${key})</span>
+            <button type="button" class="btn-xs cmp-spin3d" data-run="${baseId}" data-name="${data.baseline.name}" data-key="${key}">Spin in 3D ⟳</button>
+          </div>
+        </div>
+        <div class="render-card">
+          <div class="render-img-wrap cmp-zoom" data-idx="${idxM}">
+            <img src="/api/runs/${modId}/files/${fm}" />
+            <span class="render-zoom-tag">Click to Zoom ⤢</span>
+          </div>
+          <div class="render-caption">
+            <span>Mod: ${data.mod.name} (${key})</span>
+            <button type="button" class="btn-xs cmp-spin3d" data-run="${modId}" data-name="${data.mod.name}" data-key="${key}">Spin in 3D ⟳</button>
+          </div>
+        </div>
       `);
     }
   }
-  el('cmp-renders').innerHTML = imgs.join('') || '<div class="empty-state">No matching renders available.</div>';
+  const cmpHost = el('cmp-renders');
+  cmpHost.innerHTML = cmpCards.join('') || '<div class="empty-state">No matching renders available.</div>';
+  cmpHost.querySelectorAll('.cmp-zoom').forEach(w => {
+    w.addEventListener('click', () => openLightbox(cmpItems, parseInt(w.dataset.idx, 10)));
+  });
+  cmpHost.querySelectorAll('.cmp-spin3d').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const key = btn.dataset.key;
+      const opts = key === 'surface_cp'
+        ? { field: 'cp', showTruck: true, solidTruck: false, showY0: false, cam: 'iso' }
+        : key === 'centerline_noise'
+          ? { field: 'noise_db', showTruck: true, solidTruck: true, showY0: true, cam: 'iso' }
+          : { field: 'u_mag', showTruck: true, solidTruck: true, showY0: true, cam: 'side' };
+      open3DViewer(btn.dataset.run, btn.dataset.name, opts);
+    });
+  });
 }
 
 // ---------- Event Listeners & Navigation ----------
@@ -861,6 +1273,51 @@ function bindEvents() {
   el('btn-refresh-runs').addEventListener('click', () => { loadRuns(); refreshLiveTelemetry(); });
   el('res-run-select').addEventListener('change', (e) => loadRunDetails(e.target.value));
   el('btn-run-compare').addEventListener('click', runCompare);
+
+  // Lightbox controls (click picture or backdrop to shrink back down!)
+  el('img-lightbox').addEventListener('click', (e) => {
+    if (e.target.closest('.lightbox-nav')) return;
+    closeLightbox();
+  });
+  el('lb-prev').addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.lightboxIndex = (state.lightboxIndex - 1 + state.lightboxItems.length) % state.lightboxItems.length;
+    updateLightboxView();
+  });
+  el('lb-next').addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.lightboxIndex = (state.lightboxIndex + 1) % state.lightboxItems.length;
+    updateLightboxView();
+  });
+
+  // 3D Viewer Modal controls
+  el('btn-launch-3d-viewer').addEventListener('click', () => {
+    if (!state.activeResultRun) return;
+    open3DViewer(state.activeResultRun.id, state.activeResultRun.name, {
+      field: 'cp', showTruck: true, solidTruck: false, showY0: false, showRoof: false, cam: 'iso',
+    });
+  });
+  el('v3d-close').addEventListener('click', close3DViewer);
+  el('viewer3d-modal').addEventListener('click', (e) => {
+    if (e.target === el('viewer3d-modal')) close3DViewer();
+  });
+  for (const id of ['v3d-field', 'v3d-chk-truck', 'v3d-chk-truck-solid', 'v3d-chk-y0', 'v3d-chk-roof', 'v3d-chk-probes', 'v3d-chk-wire', 'v3d-opacity']) {
+    el(id).addEventListener('change', refreshViewer3DScene);
+  }
+  document.querySelectorAll('[data-v3d-cam]').forEach(btn => {
+    btn.addEventListener('click', () => setV3DCamera(btn.dataset.v3dCam));
+  });
+
+  // Keyboard shortcuts (Esc to close lightbox or 3D viewer, Left/Right arrows in lightbox)
+  window.addEventListener('keydown', (e) => {
+    if (!el('img-lightbox').classList.contains('hidden')) {
+      if (e.key === 'Escape') closeLightbox();
+      else if (e.key === 'ArrowLeft') el('lb-prev').click();
+      else if (e.key === 'ArrowRight') el('lb-next').click();
+    } else if (!el('viewer3d-modal').classList.contains('hidden')) {
+      if (e.key === 'Escape') close3DViewer();
+    }
+  });
 }
 
 // ---------- Boot ----------
