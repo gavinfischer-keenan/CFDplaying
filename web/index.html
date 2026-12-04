@@ -312,37 +312,53 @@
         <!-- Hero KPI Grid -->
         <div class="kpi-grid" id="res-kpis"></div>
 
-        <!-- Primary Visualizations (3 Clean Squares: 2 Static Slice Views + 1 Interactive 3D Square) -->
+        <!-- Primary Visualizations: 6 Paired Static Slice Boxes (Side + Top for Velocity, Cp, Noise) + Full-Width 3D Wind Tunnel Below -->
         <div class="card">
           <div class="card-header">
-            <h3>Flow Visualizations</h3>
-            <span class="hint">Pick any slice from each box dropdown · Click to expand · Click 3D box to spin</span>
+            <h3>Flow Visualizations (Side &amp; Top-Down Slices)</h3>
+            <span class="hint">Pick any slice from each box dropdown · Click any image to expand full-screen</span>
           </div>
           <div id="hunter-status" class="status-msg"></div>
-          <div id="res-renders-grid" class="renders-grid"></div>
+          <div id="res-renders-grid" class="renders-grid-2"></div>
+          <div id="res-3d-hero" style="margin-top:14px;"></div>
         </div>
 
-        <!-- Per-Part Drag Chart + Solution Hunter Hotspots -->
+        <!-- Per-Part Drag Breakdown + Aerodynamic Convergence -->
         <div class="grid-2">
           <div class="card">
             <h3>Per-Component Drag Breakdown</h3>
-            <div id="res-part-chart" class="plot-box-md"></div>
-            <details style="margin-top:8px;">
-              <summary style="cursor:pointer;font-size:12px;color:#94a3b8;">Show Component Numbers</summary>
-              <div id="res-part-table" style="margin-top:6px;"></div>
-            </details>
+            <div id="res-part-table"></div>
+            <div id="res-part-chart" class="plot-box-sm"></div>
           </div>
-          <div class="card" id="solution-hunter-card">
-            <div class="card-header">
-              <h3>Solution Hunter — Top Drag &amp; Noise Hotspots</h3>
-              <button type="button" class="btn-xs hidden" id="btn-hunter-3d">Drag Density &amp; Wake in 3D ⟳</button>
-            </div>
-            <div id="hunter-grid" class="hunter-stack"></div>
-            <div id="hunter-fab-strip" class="chip-box" style="margin-top:10px;"></div>
+          <div class="card">
+            <h3>Aerodynamic Convergence (Cd / Cl)</h3>
+            <div id="res-cd-chart" class="plot-box-md"></div>
           </div>
         </div>
 
-        <!-- Aeroacoustics Lab (full charts on Whistle Hunter runs; compact 1-line jump bar on steady RANS runs) -->
+        <!-- Value-Add Aero Engineering Charts: Pressure vs Viscous Breakdown + Speed Curve -->
+        <div class="grid-2">
+          <div class="card">
+            <h3>Pressure (Wake) vs. Viscous (Friction) Drag by Component</h3>
+            <div id="res-pv-chart" class="plot-box-md"></div>
+          </div>
+          <div class="card">
+            <h3>Highway Speed Curve — Aero HP &amp; Drag Force (45–85 mph)</h3>
+            <div id="res-speed-chart" class="plot-box-md"></div>
+          </div>
+        </div>
+
+        <!-- Solution Hunter Hotspots + 1:1 mm Fabrication STLs -->
+        <div class="card" id="solution-hunter-card">
+          <div class="card-header">
+            <h3>Solution Hunter — Automated Drag &amp; Noise Hotspots</h3>
+            <button type="button" class="btn-xs hidden" id="btn-hunter-3d">Drag Density &amp; Wake in 3D ⟳</button>
+          </div>
+          <div id="hunter-grid" class="hunter-grid"></div>
+          <div id="hunter-fab-strip" class="chip-box" style="margin-top:10px;"></div>
+        </div>
+
+        <!-- Aeroacoustics Lab (full charts on Whistle Hunter runs; compact jump bar on steady RANS runs) -->
         <div class="card">
           <div class="card-header">
             <h3>Aeroacoustics Lab — Virtual Microphones, Whistle Detector &amp; Audio</h3>
@@ -355,12 +371,6 @@
           </div>
           <div id="acoustics-audio-grid" class="audio-grid"></div>
         </div>
-
-        <!-- Collapsible Solver Convergence -->
-        <details class="card" id="res-conv-details">
-          <summary style="cursor:pointer;font-weight:600;color:#cbd5e1;font-size:13px;">Solver Convergence History (Cd / Cl)</summary>
-          <div id="res-cd-chart" class="plot-box-sm" style="margin-top:10px;"></div>
-        </details>
       </div>
     </section>
 

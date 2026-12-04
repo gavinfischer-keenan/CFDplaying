@@ -1504,6 +1504,60 @@ async function loadRunDetails(runId) {
     }, { displayModeBar: false, responsive: true });
   }
 
+  // Pressure (Wake) vs Viscous (Skin-Friction) Drag Breakdown Chart
+  if (parts.length && el('res-pv-chart')) {
+    Plotly.react('res-pv-chart', [
+      {
+        type: 'bar',
+        orientation: 'h',
+        name: 'Pressure / Wake Drag [N]',
+        y: parts.map(p => p.name),
+        x: parts.map(p => p.pressure_drag_n ?? p.drag_n),
+        marker: { color: '#f97316' },
+      },
+      {
+        type: 'bar',
+        orientation: 'h',
+        name: 'Viscous / Friction Drag [N]',
+        y: parts.map(p => p.name),
+        x: parts.map(p => p.viscous_drag_n ?? 0),
+        marker: { color: '#38bdf8' },
+      },
+    ], {
+      barmode: 'stack',
+      paper_bgcolor: '#131926', plot_bgcolor: '#0d1117',
+      font: { color: '#cbd5e1', size: 11 },
+      margin: { l: 155, r: 15, t: 15, b: 36 },
+      xaxis: { title: 'Drag Force [N] (Orange = Fixable Wake/Form Drag)', gridcolor: '#1e293b' },
+      legend: { orientation: 'h', y: 1.13 },
+    }, { displayModeBar: false, responsive: true });
+  }
+
+  // Highway Speed Curve (45 - 85 mph): Aero Drag [lbf] & Aero Power [HP] from solved CdA
+  if (m.cda_m2 && el('res-speed-chart')) {
+    const speedsMph = [45, 50, 55, 60, 65, 70, 75, 80, 85];
+    const dragLbf = speedsMph.map(v => {
+      const ms = v * 0.44704;
+      return +(0.5 * 1.225 * ms * ms * m.cda_m2 * 0.224809).toFixed(1);
+    });
+    const powerHp = speedsMph.map(v => {
+      const ms = v * 0.44704;
+      return +(0.5 * 1.225 * ms * ms * ms * m.cda_m2 / 745.7).toFixed(1);
+    });
+    Plotly.react('res-speed-chart', [
+      { x: speedsMph, y: powerHp, name: 'Aero Power [HP]', mode: 'lines+markers', line: { color: '#ef4444', width: 2.5 }, yaxis: 'y' },
+      { x: speedsMph, y: dragLbf, name: 'Drag Force [lbf]', mode: 'lines+markers', line: { color: '#38bdf8', width: 2, dash: 'dot' }, yaxis: 'y2' },
+    ], {
+      paper_bgcolor: '#131926', plot_bgcolor: '#0d1117',
+      font: { color: '#cbd5e1', size: 11 },
+      margin: { l: 50, r: 52, t: 18, b: 36 },
+      xaxis: { title: 'Highway Speed [mph]', gridcolor: '#1e293b' },
+      yaxis: { title: 'Aero Power [HP]', gridcolor: '#1e293b', titlefont: { color: '#ef4444' } },
+      yaxis2: { title: 'Drag Force [lbf]', overlaying: 'y', side: 'right', showgrid: false, titlefont: { color: '#38bdf8' } },
+      legend: { orientation: 'h', y: 1.13 },
+    }, { displayModeBar: false, responsive: true });
+  }
+
   // Set activeResultRun BEFORE rendering diagnostics & visuals
   state.activeResultRun = run;
 
@@ -1530,6 +1584,7 @@ async function loadRunDetails(runId) {
 
 function renderCleanVisualSquares(run, m, diag, avail3d) {
   const rg = el('res-renders-grid');
+  const hero3d = el('res-3d-hero');
   const renders = m.renders || {};
   const slices = diag?.slices || {};
   const runId = run.id;
@@ -1537,155 +1592,139 @@ function renderCleanVisualSquares(run, m, diag, avail3d) {
   const yKeys = ['y1_driver_outer', 'y2_driver_quarter', 'y3_centerline', 'y4_pass_quarter', 'y5_pass_outer'].filter(k => slices[k]);
   const zKeys = ['z1_roof', 'z2_windows', 'z3_doors', 'z4_wheels'].filter(k => slices[k]);
 
-  const makeSelect = (cls, keys, defKey) => {
+  const makeSelect = (keys, defKey) => {
     if (!keys.length) return '';
-    return `<select class="slice-card-sel ${cls}">${keys.map(k => `<option value="${k}" ${k === defKey ? 'selected' : ''}>${slices[k].short}</option>`).join('')}</select>`;
+    return `<select class="slice-card-sel box-slice-sel">${keys.map(k => `<option value="${k}" ${k === defKey ? 'selected' : ''}>${slices[k].short}</option>`).join('')}</select>`;
   };
 
-  const boxes = [];
-
-  // Box 1: Side View Velocity |U| (with 5-cut Vertical dropdown)
-  const vVelSrc = slices.y3_centerline?.images?.u_mag || renders.centerline_velocity;
-  if (vVelSrc) {
-    boxes.push({
+  // Exact 6 Static Slice Boxes in order: (Side then Top) × (Velocity -> Pressure -> Wind Noise)
+  const boxes = [
+    {
       id: 'box-side-vel',
-      title: 'Side View — Velocity |U|',
+      title: '1. Side View — Velocity |U|',
       group: 'vertical',
       field: 'u_mag',
       defaultKey: 'y3_centerline',
       keys: yKeys,
-      src: `/api/runs/${runId}/files/${vVelSrc}`,
-      tag: 'Click to Expand ⤢',
-    });
-  }
-
-  // Box 2: Side View Pressure Cp (with 5-cut Vertical dropdown)
-  const vCpSrc = slices.y3_centerline?.images?.cp || renders.centerline_cp;
-  if (vCpSrc) {
-    boxes.push({
-      id: 'box-side-cp',
-      title: 'Side View — Pressure Cp',
-      group: 'vertical',
-      field: 'cp',
-      defaultKey: 'y3_centerline',
-      keys: yKeys,
-      src: `/api/runs/${runId}/files/${vCpSrc}`,
-      tag: 'Click to Expand ⤢',
-    });
-  }
-
-  // Box 3: Side View Broadband Wind Noise (with 5-cut Vertical dropdown)
-  const vNoiseSrc = slices.y3_centerline?.images?.noise_db || renders.centerline_noise;
-  if (vNoiseSrc) {
-    boxes.push({
-      id: 'box-side-noise',
-      title: 'Side View — Broadband Wind Noise',
-      group: 'vertical',
-      field: 'noise_db',
-      defaultKey: 'y3_centerline',
-      keys: yKeys,
-      src: `/api/runs/${runId}/files/${vNoiseSrc}`,
-      tag: 'Click to Expand ⤢',
-    });
-  }
-
-  // Box 4: Top-Down View (with 4-level Horizontal dropdown + Field dropdown)
-  const hSrc = slices.z1_roof?.images?.u_mag || renders.roof_plan_velocity;
-  if (hSrc) {
-    boxes.push({
-      id: 'box-top-slice',
-      title: 'Top-Down Slice',
+      src: slices.y3_centerline?.images?.u_mag || renders.centerline_velocity,
+    },
+    {
+      id: 'box-top-vel',
+      title: '2. Top-Down — Velocity |U|',
       group: 'horizontal',
       field: 'u_mag',
       defaultKey: 'z1_roof',
       keys: zKeys,
-      src: `/api/runs/${runId}/files/${hSrc}`,
-      tag: 'Click to Expand ⤢',
-      hasFieldSelect: zKeys.length > 0,
-    });
-  }
-
-  // Box 5: Interactive 3D Wind Tunnel (THE single entry point into 3D!)
-  const surfThumb = renders.surface_cp;
-  const can3d = avail3d.includes('truck_surface');
-  if (surfThumb) {
-    boxes.push({
-      id: 'box-3d',
-      is3d: true,
-      title: '3D Wind Tunnel (Interactive)',
-      src: `/api/runs/${runId}/files/${surfThumb}`,
-      tag: can3d ? '3D Interactive · Click to Spin ⟳' : '3D Surface Cp',
-    });
-  }
+      src: slices.z1_roof?.images?.u_mag || renders.roof_plan_velocity,
+    },
+    {
+      id: 'box-side-cp',
+      title: '3. Side View — Pressure Cp',
+      group: 'vertical',
+      field: 'cp',
+      defaultKey: 'y3_centerline',
+      keys: yKeys,
+      src: slices.y3_centerline?.images?.cp || renders.centerline_cp,
+    },
+    {
+      id: 'box-top-cp',
+      title: '4. Top-Down — Pressure Cp',
+      group: 'horizontal',
+      field: 'cp',
+      defaultKey: 'z1_roof',
+      keys: zKeys,
+      src: slices.z1_roof?.images?.cp || null,
+    },
+    {
+      id: 'box-side-noise',
+      title: '5. Side View — Broadband Wind Noise',
+      group: 'vertical',
+      field: 'noise_db',
+      defaultKey: 'y3_centerline',
+      keys: yKeys,
+      src: slices.y3_centerline?.images?.noise_db || renders.centerline_noise,
+    },
+    {
+      id: 'box-top-noise',
+      title: '6. Top-Down — Broadband Wind Noise',
+      group: 'horizontal',
+      field: 'noise_db',
+      defaultKey: 'z1_roof',
+      keys: zKeys,
+      src: slices.z1_roof?.images?.noise_db || null,
+    },
+  ].filter(b => b.src);
 
   if (!boxes.length) {
     rg.innerHTML = '<div class="empty-state">No flow renders generated for this run.</div>';
-    return;
-  }
-
-  rg.innerHTML = boxes.map((b, idx) => `
-    <div class="render-card ${b.is3d ? 'render-card-3d' : ''}" data-box-idx="${idx}">
-      <div class="render-img-wrap" data-box-idx="${idx}">
-        <img id="${b.id}-img" src="${b.src}" alt="${b.title}" loading="lazy" />
-        <span class="render-zoom-tag" ${b.is3d ? 'style="border-color:#38bdf8;color:#7dd3fc;"' : ''}>${b.tag}</span>
-      </div>
-      <div class="render-caption">
-        <strong>${b.title}</strong>
-        <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
-          ${b.keys?.length ? makeSelect('box-slice-sel', b.keys, b.defaultKey) : ''}
-          ${b.hasFieldSelect ? `
-            <select class="slice-card-sel box-field-sel">
-              <option value="u_mag" selected>Velocity |U|</option>
-              <option value="cp">Pressure Cp</option>
-              <option value="noise_db">Noise dB</option>
-            </select>
-          ` : ''}
+  } else {
+    rg.innerHTML = boxes.map((b, idx) => `
+      <div class="render-card" data-box-idx="${idx}">
+        <div class="render-img-wrap" data-box-idx="${idx}">
+          <img id="${b.id}-img" src="/api/runs/${runId}/files/${b.src}" alt="${b.title}" loading="lazy" />
+          <span class="render-zoom-tag">Click to Expand ⤢</span>
+        </div>
+        <div class="render-caption">
+          <strong>${b.title}</strong>
+          ${b.keys.length ? makeSelect(b.keys, b.defaultKey) : ''}
         </div>
       </div>
-    </div>
-  `).join('');
+    `).join('');
 
-  // Wire up per-box slice & field dropdowns
-  rg.querySelectorAll('.render-card').forEach(card => {
-    const idx = parseInt(card.dataset.boxIdx, 10);
-    const b = boxes[idx];
-    if (b.is3d) return;
-    const sliceSel = card.querySelector('.box-slice-sel');
-    const fieldSel = card.querySelector('.box-field-sel');
-    const imgEl = card.querySelector('img');
-    const refreshBox = () => {
-      const k = sliceSel ? sliceSel.value : b.defaultKey;
-      const f = fieldSel ? fieldSel.value : b.field;
-      const imgFile = slices[k]?.images?.[f];
-      if (imgFile && imgEl) imgEl.src = `/api/runs/${runId}/files/${imgFile}`;
-    };
-    sliceSel?.addEventListener('change', refreshBox);
-    fieldSel?.addEventListener('change', refreshBox);
-  });
-
-  // Wire up clicking any picture: Box 5 -> 3D Viewer; Boxes 1-4 -> Expanded Static Slice Lightbox!
-  const legacyItems = boxes.filter(b => !b.is3d).map(b => ({ src: b.src, caption: b.title }));
-  rg.querySelectorAll('.render-img-wrap').forEach(wrap => {
-    wrap.addEventListener('click', () => {
-      const idx = parseInt(wrap.dataset.boxIdx, 10);
+    // Wire per-box slice dropdowns
+    rg.querySelectorAll('.render-card').forEach(card => {
+      const idx = parseInt(card.dataset.boxIdx, 10);
       const b = boxes[idx];
-      if (b.is3d) {
+      const sliceSel = card.querySelector('.box-slice-sel');
+      const imgEl = card.querySelector('img');
+      sliceSel?.addEventListener('change', () => {
+        const imgFile = slices[sliceSel.value]?.images?.[b.field];
+        if (imgFile && imgEl) imgEl.src = `/api/runs/${runId}/files/${imgFile}`;
+      });
+    });
+
+    // Click any static image -> full-screen Lightbox with slice & field controls
+    const legacyItems = boxes.map(b => ({ src: `/api/runs/${runId}/files/${b.src}`, caption: b.title }));
+    rg.querySelectorAll('.render-img-wrap').forEach(wrap => {
+      wrap.addEventListener('click', () => {
+        const idx = parseInt(wrap.dataset.boxIdx, 10);
+        const b = boxes[idx];
+        const curKey = wrap.closest('.render-card').querySelector('.box-slice-sel')?.value || b.defaultKey;
+        if (!openSliceLightbox(b.group, curKey, b.field)) {
+          openLightbox(legacyItems, idx);
+        }
+      });
+    });
+  }
+
+  // Featured 3D Wind Tunnel card below the 6 static slice boxes (THE single entry point into 3D!)
+  const surfThumb = renders.surface_cp;
+  const can3d = avail3d.includes('truck_surface');
+  if (hero3d) {
+    if (surfThumb) {
+      hero3d.innerHTML = `
+        <div class="render-card render-card-3d render-card-3d-hero">
+          <div class="render-img-wrap" id="box-3d-hero-wrap">
+            <img src="/api/runs/${runId}/files/${surfThumb}" alt="3D Wind Tunnel" loading="lazy" />
+            <span class="render-zoom-tag" style="border-color:#38bdf8;color:#7dd3fc;">${can3d ? 'Interactive 3D Wind Tunnel · Click to Spin ⟳' : '3D Surface Pressure Cp'}</span>
+          </div>
+          <div class="render-caption">
+            <strong>7. Interactive 3D Model &amp; Wind Tunnel</strong>
+            <span class="hint">Click to Spin 360° · 9-Rake Full-Height Streamers · Wake Balloons · High-Contrast Drag Map</span>
+          </div>
+        </div>
+      `;
+      el('box-3d-hero-wrap')?.addEventListener('click', () => {
         if (can3d) {
           open3DViewer(runId, run.name, { field: 'cp', showTruck: true, solidTruck: false, rakes: ['rake_v3_centerline', 'rake_h1_underbody'], cam: 'iso' });
         } else {
-          openLightbox([{ src: b.src, caption: b.title }], 0);
+          openLightbox([{ src: `/api/runs/${runId}/files/${surfThumb}`, caption: '3D Surface Pressure Cp' }], 0);
         }
-        return;
-      }
-      const card = wrap.closest('.render-card');
-      const curKey = card.querySelector('.box-slice-sel')?.value || b.defaultKey;
-      const curField = card.querySelector('.box-field-sel')?.value || b.field;
-      if (!openSliceLightbox(b.group, curKey, curField)) {
-        const lIdx = Math.max(0, legacyItems.findIndex(x => x.caption === b.title));
-        openLightbox(legacyItems, lIdx);
-      }
-    });
-  });
+      });
+    } else {
+      hero3d.innerHTML = '';
+    }
+  }
 }
 
 function renderSolutionHunter(run, diag) {

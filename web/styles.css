@@ -651,8 +651,15 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
 }
-@media (max-width: 1050px) { .renders-grid-3 { grid-template-columns: 1fr; } }
+.renders-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+@media (max-width: 1050px) { .renders-grid-3, .renders-grid-2 { grid-template-columns: 1fr; } }
 .render-card-3d { border-color: rgba(56, 189, 248, 0.45); }
+.render-card-3d-hero { max-width: 760px; margin: 0 auto; }
+.render-card-3d-hero .render-img-wrap img { max-height: 440px; object-fit: cover; }
 .hunter-stack { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; }
 
 .lb-slice-bar {
