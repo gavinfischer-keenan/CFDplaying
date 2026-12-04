@@ -248,13 +248,14 @@ def _render_2d_slice(
     tcf = ax.tricontourf(triang, vals_clipped, levels=levels, cmap=cmap, extend="both")
 
     if probes:
-        for pr in probes:
+        for idx_p, pr in enumerate(probes):
             px, py = pr["pos"][axis_h], pr["pos"][axis_v]
             ax.scatter([px], [py], c="#ff4d6d", edgecolors="white", s=45, zorder=10, linewidths=1.0)
+            y_off = 6 + (idx_p % 3) * 11
             ax.annotate(
                 pr["name"],
                 (px, py),
-                xytext=(4, 5),
+                xytext=(4, y_off),
                 textcoords="offset points",
                 color="#f8fafc",
                 fontsize=7.5,
@@ -415,7 +416,7 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
                     "Velocity |U| [m/s]", "turbo", 0.0, speed_ms * 1.45,
                     renders_dir / "centerline_velocity.png",
                     xlim=xlim_side, ylim=ylim_side,
-                    probes=meta.get("probes"),
+                    probes=None,
                 ):
                     renders["centerline_velocity"] = "centerline_velocity.png"
 
@@ -427,7 +428,7 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
                     "Pressure Coeff Cp [-]", "coolwarm", -1.2, 1.0,
                     renders_dir / "centerline_cp.png",
                     xlim=xlim_side, ylim=ylim_side,
-                    probes=meta.get("probes"),
+                    probes=None,
                 ):
                     renders["centerline_cp"] = "centerline_cp.png"
 

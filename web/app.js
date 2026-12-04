@@ -332,7 +332,7 @@ async function open3DViewer(runId, runName, opts = {}) {
   el('v3d-chk-truck-solid').checked = opts.solidTruck ?? false;
   el('v3d-chk-y0').checked = opts.showY0 ?? false;
   el('v3d-chk-roof').checked = opts.showRoof ?? false;
-  el('v3d-chk-probes').checked = true;
+  el('v3d-chk-probes').checked = opts.showProbes ?? (el('v3d-field').value === 'noise_db');
   el('v3d-chk-wire').checked = false;
 
   el('viewer3d-modal').classList.remove('hidden');
@@ -1199,9 +1199,9 @@ async function loadRunDetails(runId) {
   el('btn-launch-3d-viewer').classList.toggle('hidden', !avail3d.length);
 
   const renderLabels = {
-    centerline_velocity: 'Centerline Velocity Magnitude (Side View + Virtual Mics)',
+    centerline_velocity: 'Centerline Velocity Magnitude (Side View)',
     centerline_cp: 'Centerline Pressure Coefficient Cp (Stagnation & Suction)',
-    centerline_noise: 'Broadband Wind Noise Source Map (Proudman Acoustic Power dB)',
+    centerline_noise: 'Broadband Wind Noise Source Map (Proudman Acoustic Power dB + Mics)',
     roof_plan_velocity: 'Top-Down Roof / Rack Slice Velocity',
     surface_cp: '3D Truck Surface Pressure Cp',
   };
@@ -1729,10 +1729,13 @@ function bindEvents() {
     if (e.target === el('viewer3d-modal')) close3DViewer();
   });
   el('v3d-field').addEventListener('change', () => {
+    const f = el('v3d-field').value;
     // When switching to Velocity |U|, auto-enable Centerline Slice if no flow slices are visible yet
-    if (el('v3d-field').value === 'u_mag' && !el('v3d-chk-y0').checked && !el('v3d-chk-roof').checked) {
+    if (f === 'u_mag' && !el('v3d-chk-y0').checked && !el('v3d-chk-roof').checked) {
       el('v3d-chk-y0').checked = true;
     }
+    // Only show virtual mics automatically in noise mode (user can still toggle Mics anytime)
+    el('v3d-chk-probes').checked = (f === 'noise_db');
     refreshViewer3DScene();
   });
   for (const id of ['v3d-chk-truck', 'v3d-chk-truck-solid', 'v3d-chk-y0', 'v3d-chk-roof', 'v3d-chk-probes', 'v3d-chk-wire', 'v3d-opacity']) {
