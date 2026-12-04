@@ -1689,20 +1689,17 @@ function renderCleanVisualSquares(run, m, diag, avail3d) {
 }
 
 function renderSolutionHunter(run, diag) {
-  const genBtn = el('btn-gen-diagnostics');
   const h3dBtn = el('btn-hunter-3d');
   const hGrid = el('hunter-grid');
   const hStatus = el('hunter-status');
 
   hStatus.textContent = '';
   if (!diag || !diag.available) {
-    genBtn?.classList.remove('hidden');
     h3dBtn?.classList.add('hidden');
-    hGrid.innerHTML = '<div class="empty-state">Click <strong>Extract 9-Slice + 3D Streamers</strong> above (~15 sec, zero re-solving) to generate all 9 static slices, 3D streamers, Wake Balloons, and drag/noise hotspots for this run.</div>';
+    hGrid.innerHTML = '<div class="empty-state">Hotspot diagnostics not yet generated for this older run.</div>';
     return;
   }
 
-  genBtn?.classList.add('hidden');
   h3dBtn?.classList.remove('hidden');
 
   const hs = diag.solution_hunter?.hotspots || [];
