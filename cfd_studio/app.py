@@ -1,0 +1,565 @@
+"""FastAPI web application & REST API for TruckCFD Studio."""
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import psutil
+import trimesh
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .config import (
+    CASES_DIR,
+    DATA_ROOT,
+    DEFAULT_CORES,
+    LIBRARY_DIR,
+    MAX_CORES,
+    WEB_DIR,
+    ensure_dirs,
+    find_openfoam_bashrc,
+)
+from .db import (
+    delete_part,
+    delete_run,
+    get_part,
+    get_run,
+    get_setting,
+    init_db,
+    insert_part,
+    insert_run,
+    list_parts,
+    list_runs,
+    set_setting,
+    utc_now,
+)
+from .geometry import (
+    UNIT_FACTORS,
+    apply_canonical_transform,
+    compute_canonical_offset_for_base,
+    compute_frontal_area_yz,
+    compute_mesh_stats,
+    inspect_3dm_layers,
+    load_mesh,
+    slugify,
+)
+from .openfoam_builder import PRESETS, compute_default_probes
+from .runner import RUNNER
+
+app = FastAPI(title="TruckCFD Studio", version="0.1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    ensure_dirs()
+    init_db()
+    RUNNER.start()
+
+
+class BaseTransformUpdate(BaseModel):
+    unit_label: str = "in"
+    unit_scale: float | None = None
+    target_length_m: float | None = None
+    yaw_deg: float = 0.0
+    pitch_deg: float = 0.0
+    roll_deg: float = 0.0
+    ground_clip_m: float = 0.008
+    center_y: bool = True
+    shift_x_nose_to_zero: bool = True
+    base_part_id: str | None = None
+
+
+class CreateRunRequest(BaseModel):
+    name: str
+    description: str = ""
+    preset: str = "quick_aero"
+    part_ids: list[str]
+    speed_mph: float = Field(default=70.0, ge=10.0, le=160.0)
+    yaw_deg: float = Field(default=0.0, ge=-20.0, le=20.0)
+    n_cores: int = Field(default=DEFAULT_CORES, ge=1, le=MAX_CORES)
+    rans_iters: int | None = None
+    end_time: float | None = None
+    delta_t: float | None = None
+    probes: list[dict[str, Any]] | None = None
+
+
+class ProbePreviewRequest(BaseModel):
+    part_ids: list[str]
+    yaw_deg: float = 0.0
+
+
+@app.get("/api/system/status")
+def system_status() -> dict[str, Any]:
+    vm = psutil.virtual_memory()
+    disk = shutil.disk_usage(DATA_ROOT)
+    bashrc = find_openfoam_bashrc()
+    of_version = Path(bashrc).parent.parent.name if bashrc else None
+    runs = list_runs()
+    active = [r for r in runs if r["status"] in ("queued", "meshing", "solving", "postprocessing")]
+    return {
+        "cpu_count": psutil.cpu_count(logical=True),
+        "cpu_percent": psutil.cpu_percent(interval=0.1),
+        "ram_total_gb": round(vm.total / (1024 ** 3), 1),
+        "ram_used_gb": round(vm.used / (1024 ** 3), 1),
+        "ram_percent": vm.percent,
+        "disk_total_gb": round(disk.total / (1024 ** 3), 1),
+        "disk_free_gb": round(disk.free / (1024 ** 3), 1),
+        "openfoam_version": of_version,
+        "openfoam_ready": bashrc is not None,
+        "default_cores": DEFAULT_CORES,
+        "max_cores": MAX_CORES,
+        "active_runs": len(active),
+        "total_runs": len(runs),
+        "presets": PRESETS,
+    }
+
+
+@app.get("/api/base-transform")
+def api_get_base_transform() -> dict[str, Any]:
+    return get_setting("base_transform")
+
+
+@app.put("/api/base-transform")
+def api_update_base_transform(payload: BaseTransformUpdate) -> dict[str, Any]:
+    current = get_setting("base_transform")
+    scale = payload.unit_scale
+    if scale is None:
+        scale = UNIT_FACTORS.get(payload.unit_label, 1.0)
+
+    # Locate base part for computing canonical origin offset & optional target length calibration
+    base_part = None
+    if payload.base_part_id:
+        base_part = get_part(payload.base_part_id)
+    if base_part is None:
+        bases = [p for p in list_parts() if p["role"] == "base"]
+        if bases:
+            base_part = bases[0]
+
+    new_tf = {
+        "unit_label": payload.unit_label,
+        "unit_scale": float(scale),
+        "yaw_deg": float(payload.yaw_deg),
+        "pitch_deg": float(payload.pitch_deg),
+        "roll_deg": float(payload.roll_deg),
+        "ground_clip_m": float(payload.ground_clip_m),
+        "center_y": bool(payload.center_y),
+        "shift_x_nose_to_zero": bool(payload.shift_x_nose_to_zero),
+        "origin_offset": current.get("origin_offset", [0.0, 0.0, 0.0]),
+        "auto_computed": True,
+        "base_part_id": base_part["id"] if base_part else None,
+    }
+
+    if base_part is not None:
+        mesh = trimesh.load(base_part["stl_path"], force="mesh")
+        if payload.target_length_m and payload.target_length_m > 0.5:
+            # Compute scale so transformed X extent matches target_length_m exactly
+            tmp = dict(new_tf)
+            tmp["unit_scale"] = 1.0
+            tmp["origin_offset"] = [0.0, 0.0, 0.0]
+            m_rot = apply_canonical_transform(mesh, tmp)
+            raw_len_x = float(m_rot.extents[0])
+            if raw_len_x > 1e-6:
+                new_tf["unit_scale"] = round(float(payload.target_length_m) / raw_len_x, 8)
+                new_tf["unit_label"] = "custom"
+        new_tf["origin_offset"] = compute_canonical_offset_for_base(mesh, new_tf)
+
+    set_setting("base_transform", new_tf)
+    return new_tf
+
+
+@app.post("/api/parts/inspect-3dm")
+async def api_inspect_3dm(file: UploadFile = File(...)) -> dict[str, Any]:
+    if not file.filename or not file.filename.lower().endswith(".3dm"):
+        raise HTTPException(status_code=400, detail="Please upload a Rhino .3dm file.")
+    with tempfile.NamedTemporaryFile(suffix=".3dm", delete=False) as tmp:
+        tmp.write(await file.read())
+        tmp_path = Path(tmp.name)
+    try:
+        return inspect_3dm_layers(tmp_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+@app.get("/api/parts")
+def api_list_parts() -> list[dict[str, Any]]:
+    parts = list_parts()
+    tf = get_setting("base_transform")
+    out = []
+    for p in parts:
+        # Include approximate transformed extents in meters for quick UI display
+        raw_ext = p["stats"].get("extents", [0, 0, 0])
+        s = float(tf.get("unit_scale", 1.0))
+        yaw = abs(float(tf.get("yaw_deg", 0.0))) % 180
+        if 45 <= yaw <= 135:
+            ext_m = [round(raw_ext[1] * s, 3), round(raw_ext[0] * s, 3), round(raw_ext[2] * s, 3)]
+        else:
+            ext_m = [round(raw_ext[0] * s, 3), round(raw_ext[1] * s, 3), round(raw_ext[2] * s, 3)]
+        p["transformed_extents_m"] = ext_m
+        out.append(p)
+    return out
+
+
+@app.post("/api/parts")
+async def api_upload_part(
+    file: UploadFile = File(...),
+    name: str = Form(...),
+    role: str = Form("mod"),
+    category: str = Form("other"),
+    notes: str = Form(""),
+    layers_json: str = Form(""),
+) -> dict[str, Any]:
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Missing filename")
+    ext = Path(file.filename).suffix.lower()
+    if ext not in (".stl", ".obj", ".ply", ".3mf", ".3dm"):
+        raise HTTPException(status_code=400, detail=f"Unsupported file format '{ext}'. Use STL, OBJ, 3MF, PLY, or 3DM.")
+
+    part_id = uuid.uuid4().hex[:10]
+    existing_slugs = {p["slug"] for p in list_parts()}
+    base_slug = slugify(name)
+    slug = base_slug
+    idx = 2
+    while slug in existing_slugs:
+        slug = f"{base_slug}_{idx}"
+        idx += 1
+
+    part_dir = LIBRARY_DIR / part_id
+    part_dir.mkdir(parents=True, exist_ok=True)
+    raw_path = part_dir / f"raw{ext}"
+    with raw_path.open("wb") as f:
+        shutil.copyfileobj(file.file, f)
+
+    layer_filter = None
+    if layers_json.strip():
+        try:
+            parsed = json.loads(layers_json)
+            if isinstance(parsed, list) and parsed:
+                layer_filter = [str(x) for x in parsed]
+        except Exception as exc:
+            shutil.rmtree(part_dir, ignore_errors=True)
+            raise HTTPException(status_code=400, detail=f"Invalid layers_json: {exc}")
+
+    try:
+        mesh, extra = load_mesh(raw_path, layer_filter=layer_filter)
+    except Exception as exc:
+        shutil.rmtree(part_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail=f"Failed to parse 3D geometry: {exc}")
+
+    stl_path = part_dir / f"{slug}.stl"
+    mesh.export(str(stl_path), file_type="stl")
+    stats = compute_mesh_stats(mesh, extra)
+
+    part_record = {
+        "id": part_id,
+        "name": name.strip(),
+        "slug": slug,
+        "role": "base" if role == "base" else "mod",
+        "category": category.strip() or ("body" if role == "base" else "other"),
+        "original_filename": file.filename,
+        "raw_path": str(raw_path),
+        "stl_path": str(stl_path),
+        "notes": notes.strip(),
+        "stats": stats,
+        "created_at": utc_now(),
+    }
+    insert_part(part_record)
+
+    # Auto-calibrate canonical base transform on first Base Truck upload!
+    tf = get_setting("base_transform")
+    if part_record["role"] == "base" and not tf.get("auto_computed"):
+        unit_label = extra.get("rhino_unit") or stats["guessed_unit"]
+        unit_scale = UNIT_FACTORS.get(unit_label, stats["guessed_scale"])
+        tf["unit_label"] = unit_label
+        tf["unit_scale"] = float(unit_scale)
+        tf["yaw_deg"] = float(stats["suggested_yaw_deg"])
+        tf["base_part_id"] = part_id
+        tf["origin_offset"] = compute_canonical_offset_for_base(mesh, tf)
+        tf["auto_computed"] = True
+        set_setting("base_transform", tf)
+
+    return {"part": part_record, "base_transform": get_setting("base_transform")}
+
+
+@app.get("/api/parts/{part_id}/stl")
+def api_get_part_stl(
+    part_id: str,
+    transformed: bool = Query(True),
+    yaw_deg: float = Query(0.0),
+    preview: bool = Query(True),
+) -> Response:
+    part = get_part(part_id)
+    if not part:
+        raise HTTPException(status_code=404, detail="Part not found")
+    stl_path = Path(part["stl_path"])
+    if not stl_path.exists():
+        raise HTTPException(status_code=404, detail="STL file missing on disk")
+    if not transformed:
+        return FileResponse(str(stl_path), media_type="application/octet-stream", filename=f"{part['slug']}.stl")
+
+    # Use a cached decimated preview mesh for ultra-dense Rhino models (>200k tris) so Three.js stays 60 FPS
+    src_path = stl_path
+    if preview and int(part["stats"].get("triangles", 0)) > 200_000:
+        preview_path = stl_path.parent / "preview.stl"
+        if not preview_path.exists():
+            try:
+                import pyvista as pv
+
+                pv_mesh = pv.read(str(stl_path))
+                target_reduction = max(0.0, min(0.92, 1.0 - (140_000.0 / max(pv_mesh.n_cells, 1))))
+                dec = pv_mesh.decimate_pro(target_reduction, preserve_topology=False)
+                dec.save(str(preview_path))
+            except Exception:
+                preview_path = stl_path
+        if preview_path.exists():
+            src_path = preview_path
+
+    mesh = trimesh.load(str(src_path), force="mesh")
+    tf = get_setting("base_transform")
+    tmesh = apply_canonical_transform(mesh, tf, extra_yaw_deg=yaw_deg)
+    data = tmesh.export(file_type="stl")
+    return Response(content=data, media_type="application/octet-stream")
+
+
+@app.delete("/api/parts/{part_id}")
+def api_delete_part(part_id: str) -> dict[str, Any]:
+    part = get_part(part_id)
+    if not part:
+        raise HTTPException(status_code=404, detail="Part not found")
+    delete_part(part_id)
+    pdir = Path(part["stl_path"]).parent
+    if pdir.exists() and str(pdir).startswith(str(LIBRARY_DIR)):
+        shutil.rmtree(pdir, ignore_errors=True)
+    return {"deleted": True, "id": part_id}
+
+
+@app.post("/api/probes/preview")
+def api_preview_probes(req: ProbePreviewRequest) -> dict[str, Any]:
+    tf = get_setting("base_transform")
+    all_meshes, mod_meshes = [], []
+    for pid in req.part_ids:
+        p = get_part(pid)
+        if not p:
+            continue
+        m = trimesh.load(p["stl_path"], force="mesh")
+        tm = apply_canonical_transform(m, tf, extra_yaw_deg=req.yaw_deg)
+        all_meshes.append(tm)
+        if p["role"] == "mod":
+            mod_meshes.append(tm)
+    if not all_meshes:
+        return {"probes": [], "bounds": None, "frontal_area_m2": 0.0}
+    bmin = np.min([m.bounds[0] for m in all_meshes], axis=0)
+    bmax = np.max([m.bounds[1] for m in all_meshes], axis=0)
+    mod_bounds = None
+    if mod_meshes:
+        mod_bounds = (
+            np.min([m.bounds[0] for m in mod_meshes], axis=0),
+            np.max([m.bounds[1] for m in mod_meshes], axis=0),
+        )
+    probes = compute_default_probes((bmin, bmax), mod_bounds)
+    area = compute_frontal_area_yz(all_meshes)
+    return {
+        "probes": probes,
+        "bounds_min": [round(float(v), 3) for v in bmin],
+        "bounds_max": [round(float(v), 3) for v in bmax],
+        "extents_m": [round(float(v), 3) for v in (bmax - bmin)],
+        "frontal_area_m2": area,
+    }
+
+
+@app.get("/api/runs")
+def api_list_runs() -> list[dict[str, Any]]:
+    return list_runs()
+
+
+@app.post("/api/runs")
+def api_create_run(req: CreateRunRequest) -> dict[str, Any]:
+    if req.preset not in PRESETS:
+        raise HTTPException(status_code=400, detail=f"Unknown preset '{req.preset}'")
+    if not req.part_ids:
+        raise HTTPException(status_code=400, detail="Select at least one truck/mod part.")
+    for pid in req.part_ids:
+        if get_part(pid) is None:
+            raise HTTPException(status_code=404, detail=f"Part '{pid}' not found")
+
+    run_id = uuid.uuid4().hex[:10]
+    case_dir = CASES_DIR / f"{run_id}_{slugify(req.name)}"
+    case_dir.mkdir(parents=True, exist_ok=True)
+
+    cfg = {
+        "preset": req.preset,
+        "speed_mph": req.speed_mph,
+        "yaw_deg": req.yaw_deg,
+        "n_cores": min(req.n_cores, MAX_CORES),
+    }
+    if req.rans_iters is not None:
+        cfg["rans_iters"] = int(req.rans_iters)
+    if req.end_time is not None:
+        cfg["end_time"] = float(req.end_time)
+    if req.delta_t is not None:
+        cfg["delta_t"] = float(req.delta_t)
+    if req.probes is not None:
+        cfg["probes"] = req.probes
+
+    run_rec = {
+        "id": run_id,
+        "name": req.name.strip(),
+        "description": req.description.strip(),
+        "preset": req.preset,
+        "status": "queued",
+        "progress_pct": 0.0,
+        "stage_message": "Queued",
+        "part_ids": req.part_ids,
+        "config": cfg,
+        "metrics": {},
+        "case_dir": str(case_dir),
+        "created_at": utc_now(),
+    }
+    insert_run(run_rec)
+    RUNNER.enqueue(run_id)
+    return get_run(run_id)  # type: ignore[return-value]
+
+
+@app.get("/api/runs/{run_id}")
+def api_get_run(run_id: str) -> dict[str, Any]:
+    run = get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    case_dir = Path(run["case_dir"])
+    telemetry_path = case_dir / "telemetry.json"
+    if telemetry_path.exists():
+        try:
+            run["telemetry"] = json.loads(telemetry_path.read_text(encoding="utf-8"))
+        except Exception:
+            run["telemetry"] = {}
+    else:
+        run["telemetry"] = {}
+    meta_path = case_dir / "case_meta.json"
+    if meta_path.exists():
+        try:
+            run["case_meta"] = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            run["case_meta"] = {}
+    return run
+
+
+@app.get("/api/runs/{run_id}/log")
+def api_get_run_log(run_id: str, tail: int = Query(150, ge=10, le=2000)) -> dict[str, Any]:
+    run = get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    log_path = Path(run["case_dir"]) / "run.log"
+    if not log_path.exists():
+        return {"lines": []}
+    lines = log_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    return {"lines": lines[-tail:], "total_lines": len(lines)}
+
+
+@app.post("/api/runs/{run_id}/cancel")
+def api_cancel_run(run_id: str) -> dict[str, Any]:
+    ok = RUNNER.cancel(run_id)
+    return {"cancelled": ok, "id": run_id}
+
+
+@app.delete("/api/runs/{run_id}")
+def api_delete_run(run_id: str) -> dict[str, Any]:
+    run = get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    if run["status"] in ("meshing", "solving", "postprocessing"):
+        RUNNER.cancel(run_id)
+    delete_run(run_id)
+    cdir = Path(run["case_dir"])
+    if cdir.exists() and str(cdir).startswith(str(CASES_DIR)):
+        shutil.rmtree(cdir, ignore_errors=True)
+    return {"deleted": True, "id": run_id}
+
+
+@app.get("/api/runs/{run_id}/files/{subpath:path}")
+def api_get_run_file(run_id: str, subpath: str) -> FileResponse:
+    run = get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    base = (Path(run["case_dir"]) / "renders").resolve()
+    target = (base / subpath).resolve()
+    if not str(target).startswith(str(base)) or not target.exists():
+        raise HTTPException(status_code=404, detail="Render or audio file not found")
+    return FileResponse(str(target))
+
+
+@app.get("/api/compare")
+def api_compare_runs(
+    baseline_id: str = Query(...),
+    mod_id: str = Query(...),
+    baseline_mpg: float = Query(21.0, ge=5.0, le=100.0),
+) -> dict[str, Any]:
+    r_base = get_run(baseline_id)
+    r_mod = get_run(mod_id)
+    if not r_base or not r_mod:
+        raise HTTPException(status_code=404, detail="One or both runs not found")
+
+    mb = r_base.get("metrics") or {}
+    mm = r_mod.get("metrics") or {}
+    if not mb or not mm:
+        raise HTTPException(status_code=400, detail="Both runs must be completed before comparing.")
+
+    delta_cd = round(mm["cd"] - mb["cd"], 4)
+    delta_cda = round(mm["cda_m2"] - mb["cda_m2"], 4)
+    delta_drag_n = round(mm["drag_n"] - mb["drag_n"], 2)
+    delta_drag_pct = round(100.0 * delta_drag_n / max(abs(mb["drag_n"]), 1e-6), 2)
+    delta_power_kw = round(mm["aero_power_kw"] - mb["aero_power_kw"], 2)
+    delta_gal_100mi = round(mm["aero_gal_per_100mi"] - mb["aero_gal_per_100mi"], 3)
+
+    # Estimate modified highway MPG starting from user's baseline highway MPG
+    base_gal_100 = 100.0 / baseline_mpg
+    mod_gal_100 = max(0.5, base_gal_100 + delta_gal_100mi)
+    est_mod_mpg = round(100.0 / mod_gal_100, 2)
+    delta_mpg = round(est_mod_mpg - baseline_mpg, 2)
+
+    # Acoustic delta
+    ab = mb.get("acoustics") or {}
+    am = mm.get("acoustics") or {}
+    delta_oaspl_dba = None
+    if ab.get("available") and am.get("available"):
+        delta_oaspl_dba = round(am["max_oaspl_dba"] - ab["max_oaspl_dba"], 1)
+    delta_broadband_db = None
+    if ab.get("broadband_roof_peak_db") is not None and am.get("broadband_roof_peak_db") is not None:
+        delta_broadband_db = round(am["broadband_roof_peak_db"] - ab["broadband_roof_peak_db"], 1)
+
+    return {
+        "baseline": {"id": r_base["id"], "name": r_base["name"], "metrics": mb},
+        "mod": {"id": r_mod["id"], "name": r_mod["name"], "metrics": mm},
+        "deltas": {
+            "cd": delta_cd,
+            "cda_m2": delta_cda,
+            "drag_n": delta_drag_n,
+            "drag_lbf": round(delta_drag_n * 0.224809, 2),
+            "drag_pct": delta_drag_pct,
+            "aero_power_kw": delta_power_kw,
+            "aero_power_hp": round(delta_power_kw * 1.34102, 2),
+            "aero_gal_per_100mi": delta_gal_100mi,
+            "baseline_mpg": baseline_mpg,
+            "est_mod_mpg": est_mod_mpg,
+            "delta_mpg": delta_mpg,
+            "oaspl_dba": delta_oaspl_dba,
+            "broadband_roof_peak_db": delta_broadband_db,
+        },
+    }
+
+
+# Serve Web Studio static frontend
+if WEB_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(WEB_DIR), html=True), name="web")

@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TruckCFD Studio — Aero &amp; Aeroacoustics Workbench</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">CFD</div>
+      <div>
+        <div class="brand-title">TruckCFD Studio</div>
+        <div class="brand-sub">Honda Ridgeline Aero &amp; Aeroacoustics Workbench</div>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" id="nav-tabs">
+      <button class="nav-btn active" data-tab="garage">1. Garage &amp; 3D Assembly</button>
+      <button class="nav-btn" data-tab="tunnel">2. Wind Tunnel Runner</button>
+      <button class="nav-btn" data-tab="results">3. Results &amp; Acoustics</button>
+      <button class="nav-btn" data-tab="compare">4. A/B Mod Compare</button>
+    </nav>
+
+    <div class="sys-pills" id="sys-pills">
+      <span class="pill" id="pill-of">OpenFOAM: ...</span>
+      <span class="pill" id="pill-hw">CPU / RAM: ...</span>
+      <span class="pill" id="pill-disk">Disk: ...</span>
+    </div>
+  </header>
+
+  <main class="main-container">
+    <!-- TAB 1: GARAGE & 3D ASSEMBLY -->
+    <section class="tab-panel active" id="tab-garage">
+      <div class="split-garage">
+        <aside class="sidebar">
+          <!-- Upload Card -->
+          <div class="card">
+            <h3>Upload Rhino Truck / Mod Part</h3>
+            <form id="upload-form">
+              <label class="field">
+                <span>Geometry File (<code>.stl</code>, <code>.obj</code>, <code>.3dm</code>, <code>.3mf</code>)</span>
+                <input type="file" id="part-file" accept=".stl,.obj,.ply,.3mf,.3dm" required />
+              </label>
+
+              <div id="rhino-layers-box" class="hidden rhino-box">
+                <div class="rhino-box-header">
+                  <span>Rhino <code>.3dm</code> Layers Detected</span>
+                  <button type="button" class="btn-xs" id="btn-layers-all">Toggle All</button>
+                </div>
+                <div id="rhino-layers-list" class="layers-list"></div>
+              </div>
+
+              <div class="row-2">
+                <label class="field">
+                  <span>Part Name</span>
+                  <input type="text" id="part-name" placeholder="e.g. Base Ridgeline" required />
+                </label>
+                <label class="field">
+                  <span>Role</span>
+                  <select id="part-role">
+                    <option value="base">Base Truck (Fixed Reference)</option>
+                    <option value="mod" selected>Mod / Add-on Layer</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="row-2">
+                <label class="field">
+                  <span>Category</span>
+                  <select id="part-category">
+                    <option value="body">Truck Body</option>
+                    <option value="roof_rack">Roof Rack</option>
+                    <option value="sealing">Rack Sealing / Plugs</option>
+                    <option value="top_box">Top Cargo Box</option>
+                    <option value="fairing">Wind Fairing</option>
+                    <option value="other">Other Mod</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Notes (optional)</span>
+                  <input type="text" id="part-notes" placeholder="e.g. Holes taped shut" />
+                </label>
+              </div>
+
+              <button type="submit" class="btn-primary full" id="btn-upload">Upload to Library</button>
+              <div id="upload-status" class="status-msg"></div>
+            </form>
+          </div>
+
+          <!-- Parts Library Card -->
+          <div class="card">
+            <div class="card-header">
+              <h3>Truck &amp; Mod Library</h3>
+              <span class="hint">Check parts to preview &amp; assemble</span>
+            </div>
+            <div id="parts-list" class="parts-list">
+              <div class="empty-state">No parts uploaded yet. Upload your Base Truck STL/OBJ/3DM above.</div>
+            </div>
+          </div>
+
+          <!-- Canonical Base Transform Card -->
+          <div class="card">
+            <div class="card-header">
+              <h3>Base Truck Alignment &amp; Units</h3>
+              <span class="hint">Applies identically to all mods</span>
+            </div>
+            <div class="row-2">
+              <label class="field">
+                <span>Rhino File Units</span>
+                <select id="tf-unit">
+                  <option value="mm">Millimeters (mm)</option>
+                  <option value="cm">Centimeters (cm)</option>
+                  <option value="in">Inches (in)</option>
+                  <option value="ft">Feet (ft)</option>
+                  <option value="m">Meters (m)</option>
+                  <option value="custom">Custom Scale</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Or Calibrate Length [m]</span>
+                <input type="number" id="tf-target-len" step="0.001" placeholder="5.334 (Ridgeline)" />
+              </label>
+            </div>
+
+            <div class="row-3">
+              <label class="field">
+                <span>Yaw [°]</span>
+                <input type="number" id="tf-yaw" step="90" value="0" />
+              </label>
+              <label class="field">
+                <span>Ground Clip [m]</span>
+                <input type="number" id="tf-clip" step="0.002" value="0.008" />
+              </label>
+              <label class="field">
+                <span>Scale Factor</span>
+                <input type="number" id="tf-scale" step="0.0001" value="1.0" />
+              </label>
+            </div>
+
+            <div class="btn-row">
+              <button type="button" class="btn-secondary" id="btn-rot-90">Rotate +90°</button>
+              <button type="button" class="btn-secondary" id="btn-rot-180">Flip Nose 180°</button>
+              <button type="button" class="btn-primary" id="btn-apply-tf">Apply Transform</button>
+            </div>
+            <p class="tiny-help">Orient the truck so the <strong>front bumper faces the cyan WIND arrows (-X)</strong> and tires rest on the ground grid (Z = 0).</p>
+          </div>
+        </aside>
+
+        <!-- 3D Interactive Viewport -->
+        <div class="viewport-wrap">
+          <div class="viewport-toolbar">
+            <div>
+              <span class="badge badge-cyan">WIND → +X</span>
+              <span id="vp-dims" class="vp-meta">Assembly: select parts on the left</span>
+            </div>
+            <div class="vp-actions">
+              <label class="inline-check"><input type="checkbox" id="chk-probes" checked /> Show Virtual Mics</label>
+              <button class="btn-xs" id="btn-cam-iso">Iso</button>
+              <button class="btn-xs" id="btn-cam-side">Side</button>
+              <button class="btn-xs" id="btn-cam-top">Top</button>
+              <button class="btn-xs" id="btn-cam-front">Front</button>
+            </div>
+          </div>
+          <div id="three-canvas-host" class="three-host"></div>
+          <div class="viewport-footer">
+            <span>Left-drag: Orbit · Right-drag: Pan · Scroll: Zoom</span>
+            <span id="vp-area">Frontal Area: —</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: WIND TUNNEL RUNNER -->
+    <section class="tab-panel" id="tab-tunnel">
+      <div class="split-runner">
+        <div class="card">
+          <h3>Configure &amp; Launch CFD Run</h3>
+          <form id="run-form">
+            <label class="field">
+              <span>Run Name</span>
+              <input type="text" id="run-name" placeholder="e.g. Base + Roof Rack (Holes Open) 70mph" required />
+            </label>
+            <label class="field">
+              <span>Notes / Mod Description</span>
+              <input type="text" id="run-desc" placeholder="e.g. Stock crossbars with mounting slots unsealed" />
+            </label>
+
+            <div class="field">
+              <span>Active Assembly Parts</span>
+              <div id="run-parts-summary" class="chip-box">Select parts in the Garage tab</div>
+            </div>
+
+            <label class="field">
+              <span>Simulation Preset</span>
+              <select id="run-preset"></select>
+            </label>
+            <div id="preset-desc" class="preset-callout"></div>
+
+            <div class="row-3">
+              <label class="field">
+                <span>Speed [mph]</span>
+                <input type="number" id="run-speed" value="70" min="15" max="150" step="5" />
+              </label>
+              <label class="field">
+                <span>Crosswind Yaw [°]</span>
+                <input type="number" id="run-yaw" value="0" min="-20" max="20" step="1" />
+              </label>
+              <label class="field">
+                <span>CPU Cores (MPI)</span>
+                <input type="number" id="run-cores" value="16" min="2" max="24" step="2" />
+              </label>
+            </div>
+
+            <details class="advanced-box">
+              <summary>Advanced Solver Overrides (Optional)</summary>
+              <div class="row-3">
+                <label class="field">
+                  <span>RANS Iterations</span>
+                  <input type="number" id="run-rans-iters" placeholder="Preset default" min="50" max="3000" />
+                </label>
+                <label class="field">
+                  <span>Transient End Time [s]</span>
+                  <input type="number" id="run-end-time" placeholder="0.16 - 0.25" step="0.02" min="0.02" max="2.0" />
+                </label>
+                <label class="field">
+                  <span>Time Step dt [s]</span>
+                  <input type="number" id="run-dt" placeholder="1.25e-4" step="0.00005" />
+                </label>
+              </div>
+            </details>
+
+            <button type="submit" class="btn-primary full lg" id="btn-launch-run">Launch Wind Tunnel Run</button>
+            <div id="run-launch-msg" class="status-msg"></div>
+          </form>
+        </div>
+
+        <div class="runner-right">
+          <div class="card">
+            <div class="card-header">
+              <h3>Run Queue &amp; History</h3>
+              <button class="btn-xs" id="btn-refresh-runs">Refresh</button>
+            </div>
+            <div id="runs-table-wrap" class="runs-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3 id="live-title">Live Solver Telemetry &amp; Log</h3>
+              <span id="live-badge" class="badge">Idle</span>
+            </div>
+            <div id="live-residuals-plot" class="plot-box-sm"></div>
+            <pre id="live-log" class="log-console">Select a run above to inspect live OpenFOAM solver output...</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: RESULTS & AEROACOUSTICS -->
+    <section class="tab-panel" id="tab-results">
+      <div class="results-toolbar card">
+        <div class="row-select">
+          <label class="field inline-field">
+            <span>Inspect Run:</span>
+            <select id="res-run-select"></select>
+          </label>
+          <div id="res-meta-badges" class="meta-badges"></div>
+        </div>
+      </div>
+
+      <div id="res-empty" class="card empty-state">Complete a CFD run to inspect drag breakdown, flow visualizations, and wind-noise acoustics.</div>
+
+      <div id="res-content" class="hidden">
+        <!-- Hero KPI Grid -->
+        <div class="kpi-grid" id="res-kpis"></div>
+
+        <!-- Per-Part Drag Breakdown + Convergence -->
+        <div class="grid-2">
+          <div class="card">
+            <h3>Per-Component Drag Breakdown</h3>
+            <div id="res-part-table"></div>
+            <div id="res-part-chart" class="plot-box-sm"></div>
+          </div>
+          <div class="card">
+            <h3>Aerodynamic Convergence (Cd / Cl)</h3>
+            <div id="res-cd-chart" class="plot-box-md"></div>
+          </div>
+        </div>
+
+        <!-- Flow & Broadband Noise Visuals -->
+        <div class="card">
+          <h3>Flow Field, Pressure &amp; Broadband Noise Source Visualizations</h3>
+          <div id="res-renders-grid" class="renders-grid"></div>
+        </div>
+
+        <!-- Aeroacoustics Lab -->
+        <div class="card">
+          <div class="card-header">
+            <h3>Aeroacoustics Lab — Virtual Microphones, Whistle Detector &amp; Audio Preview</h3>
+            <span id="acoustics-summary-badge" class="badge"></span>
+          </div>
+          <div id="acoustics-whistles" class="whistle-strip"></div>
+          <div class="grid-2">
+            <div id="res-acoustics-fft" class="plot-box-md"></div>
+            <div id="res-acoustics-oct" class="plot-box-md"></div>
+          </div>
+          <div id="acoustics-audio-grid" class="audio-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: A/B MOD COMPARE -->
+    <section class="tab-panel" id="tab-compare">
+      <div class="card">
+        <div class="compare-controls">
+          <label class="field">
+            <span>Baseline Run (A)</span>
+            <select id="cmp-base"></select>
+          </label>
+          <label class="field">
+            <span>Modified Run (B)</span>
+            <select id="cmp-mod"></select>
+          </label>
+          <label class="field">
+            <span>Truck Baseline Hwy MPG</span>
+            <input type="number" id="cmp-mpg" value="21.0" step="0.5" min="8" max="60" />
+          </label>
+          <button class="btn-primary" id="btn-run-compare">Compare A vs B</button>
+        </div>
+      </div>
+
+      <div id="cmp-output" class="hidden">
+        <div class="kpi-grid" id="cmp-kpis"></div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Drag Breakdown Comparison (N)</h3>
+            <div id="cmp-parts-chart" class="plot-box-md"></div>
+          </div>
+          <div class="card">
+            <h3>Acoustic Spectrum Overlay (Baseline vs Mod)</h3>
+            <div id="cmp-acoustics-chart" class="plot-box-md"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Side-by-Side Flow &amp; Noise Maps</h3>
+          <div id="cmp-renders" class="cmp-renders-grid"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
