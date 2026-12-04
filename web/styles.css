@@ -681,3 +681,14 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 .lightbox-figure img {
   max-height: 74vh;
 }
+
+.slice-card-sel {
+  background: var(--surface-2);
+  color: #f1f5f9;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 7px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.slice-card-sel:hover { border-color: var(--accent); }
