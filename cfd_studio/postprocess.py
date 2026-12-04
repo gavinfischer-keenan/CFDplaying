@@ -339,8 +339,8 @@ def _render_surface_cp_3d(
         plotter.add_mesh(
             mesh,
             scalars="Cp",
-            cmap="coolwarm",
-            clim=[-1.2, 1.0],
+            cmap="RdBu_r",
+            clim=[-0.85, 0.85],
             smooth_shading=True,
             scalar_bar_args={
                 "title": "Surface Cp",
@@ -662,9 +662,9 @@ def extract_surface_3d_payload(
     else:
         if field == "drag_density" and surface_name == "truck_surface" and "p" in tri.point_data:
             vals = compute_surface_drag_density_pa(tri)
-            cmap_name = "coolwarm"
+            cmap_name = "RdBu_r"
             q_pa = 0.5 * AIR_DENSITY * (speed_ms ** 2)
-            vmax = round(q_pa * 0.75, 1)
+            vmax = round(q_pa * 0.50, 1)
             vmin = -vmax
             unit = "N/m²"
             label = "Local Surface Drag Density (+Red = Drag)"
@@ -678,7 +678,7 @@ def extract_surface_3d_payload(
                 vals = np.linalg.norm(np.asarray(tri.point_data["U"], dtype=np.float64), axis=1)
                 label = "Velocity Magnitude |U|"
             cmap_name = "turbo"
-            vmin, vmax = 0.0, round(speed_ms * 1.45, 2)
+            vmin, vmax = 0.0, round(speed_ms * 1.38, 2)
             unit = "m/s"
         elif field == "noise_db" and "k" in tri.point_data and "omega" in tri.point_data:
             vals = compute_proudman_acoustic_power_db(
@@ -687,13 +687,13 @@ def extract_surface_3d_payload(
             )
             cmap_name = "inferno"
             vmax = round(max(65.0, float(np.percentile(vals, 99.5))), 1)
-            vmin = round(max(0.0, vmax - 45.0), 1)
+            vmin = round(max(0.0, vmax - 36.0), 1)
             unit = "dB"
             label = "Broadband Wind Noise Lw"
         elif "p" in tri.point_data:
             vals = np.asarray(tri.point_data["p"], dtype=np.float64) / max(0.5 * speed_ms ** 2, 1e-6)
-            cmap_name = "coolwarm"
-            vmin, vmax = -1.2, 1.0
+            cmap_name = "RdBu_r"
+            vmin, vmax = -0.85, 0.85
             unit = "Cp"
             label = "Surface Pressure Coefficient Cp"
         else:
@@ -701,6 +701,10 @@ def extract_surface_3d_payload(
 
         cmap = plt.get_cmap(cmap_name)
         norm = np.clip((vals - vmin) / max(vmax - vmin, 1e-9), 0.0, 1.0)
+        if cmap_name == "RdBu_r":
+            # Mild symmetric contrast curve around 0.5 so subtle blue/red aerodynamic shading pops clearly
+            s = (norm - 0.5) * 2.0
+            norm = 0.5 + 0.5 * np.sign(s) * (np.abs(s) ** 0.78)
         rgba = cmap(norm)
         rgb = np.clip(rgba[:, :3] * 255.0, 0, 255).astype(np.uint8)
         # 9 hex color stops for CSS legend bar

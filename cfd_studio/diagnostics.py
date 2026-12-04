@@ -420,7 +420,7 @@ functions
                 if _render_2d_slice(
                     vtp, axis_h, axis_v, cp_vals,
                     f"{sinfo['label']} — Pressure Cp ({speed_mph:.0f} mph)",
-                    "Pressure Coeff Cp [-]", "coolwarm", -1.2, 1.0,
+                    "Pressure Coeff Cp [-]", "RdBu_r", -0.75, 0.75,
                     slices_dir / fn, xlim=xlim, ylim=ylim,
                     xlabel=xlabel, ylabel=ylabel,
                     outline_vtk=surf_vtk_ref, outline_slice_axis=sinfo["axis"], outline_slice_val=sinfo["val"],

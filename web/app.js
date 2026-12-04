@@ -197,12 +197,12 @@ function initViewer3D() {
   v3d.controls.dampingFactor = 0.08;
   v3d.controls.target.set(2.5, 0, 1.0);
 
-  // Clean neutral lighting so vertex colormap colors stay vivid & readable
-  v3d.scene.add(new THREE.HemisphereLight(0xffffff, 0x475569, 1.35));
-  const dl1 = new THREE.DirectionalLight(0xffffff, 0.85);
+  // Balanced matte-friendly CFD lighting (avoids overexposing/washing out colormap vertex colors!)
+  v3d.scene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 0.82));
+  const dl1 = new THREE.DirectionalLight(0xffffff, 0.52);
   dl1.position.set(-6, -8, 12);
   v3d.scene.add(dl1);
-  const dl2 = new THREE.DirectionalLight(0xe2e8f0, 0.55);
+  const dl2 = new THREE.DirectionalLight(0xcbd5e1, 0.28);
   dl2.position.set(10, 9, 6);
   v3d.scene.add(dl2);
 
@@ -287,10 +287,47 @@ async function fetchV3DSurface(runId, surfaceName, field) {
   return data;
 }
 
-function buildMeshFromPayload(payload, { flatLit = false, opacity = 1.0, wireframe = false } = {}) {
+function boostCFDContrast(colBytes, gain = 2.2, isSlice = false) {
+  // High-contrast chroma & luminance boost so subtle off-surface pressure/velocity ripples pop clearly
+  if (gain <= 1.01) return colBytes;
+  const out = new Uint8Array(colBytes.length);
+  const satBoost = 1.0 + (gain - 1.0) * (isSlice ? 1.35 : 0.95);
+  const lumContrast = 1.0 + (gain - 1.0) * (isSlice ? 0.42 : 0.28);
+  for (let i = 0; i < colBytes.length; i += 3) {
+    let r = colBytes[i] / 255.0;
+    let g = colBytes[i + 1] / 255.0;
+    let b = colBytes[i + 2] / 255.0;
+    // Slight dark-neutral pull on bright slices so Cp≈0 white doesn't blind subtle suction halos
+    const luma0 = 0.299 * r + 0.587 * g + 0.114 * b;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    if (isSlice && luma0 > 0.72 && chroma < 0.25) {
+      const dim = 1.0 - Math.min(0.28, (gain - 1.0) * 0.12);
+      r *= dim; g *= dim; b *= dim;
+    }
+    // Stretch contrast around midpoint 0.5
+    r = Math.min(1, Math.max(0, (r - 0.5) * lumContrast + 0.5));
+    g = Math.min(1, Math.max(0, (g - 0.5) * lumContrast + 0.5));
+    b = Math.min(1, Math.max(0, (b - 0.5) * lumContrast + 0.5));
+    // Strong saturation boost so faint blue/red off-surface gradients stand out unmistakably
+    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    r = Math.min(1, Math.max(0, luma + (r - luma) * satBoost));
+    g = Math.min(1, Math.max(0, luma + (g - luma) * satBoost));
+    b = Math.min(1, Math.max(0, luma + (b - luma) * satBoost));
+    out[i] = Math.round(r * 255);
+    out[i + 1] = Math.round(g * 255);
+    out[i + 2] = Math.round(b * 255);
+  }
+  return out;
+}
+
+function buildMeshFromPayload(payload, { flatLit = false, opacity = 1.0, wireframe = false, contrast = 2.2 } = {}) {
   const posBytes = decodeB64ToBytes(payload.positions_b64);
   const idxBytes = decodeB64ToBytes(payload.indices_b64);
-  const colBytes = decodeB64ToBytes(payload.colors_b64);
+  const rawCol = decodeB64ToBytes(payload.colors_b64);
+  const effContrast = (payload.field === 'u_mag' || payload.field === 'noise_db')
+    ? Math.max(1.0, 1.0 + (contrast - 2.2) * 0.6)
+    : contrast;
+  const colBytes = payload.field === 'solid' ? rawCol : boostCFDContrast(rawCol, effContrast, flatLit);
 
   const positions = new Float32Array(posBytes.buffer, posBytes.byteOffset, posBytes.byteLength / 4);
   const indices = new Uint32Array(idxBytes.buffer, idxBytes.byteOffset, idxBytes.byteLength / 4);
@@ -311,8 +348,8 @@ function buildMeshFromPayload(payload, { flatLit = false, opacity = 1.0, wirefra
       })
     : new THREE.MeshStandardMaterial({
         vertexColors: true,
-        roughness: 0.45,
-        metalness: 0.15,
+        roughness: 0.84,
+        metalness: 0.0,
         side: THREE.DoubleSide,
         transparent: opacity < 0.99,
         opacity,
@@ -337,6 +374,7 @@ async function refreshViewer3DScene() {
   const showProbes = el('v3d-chk-probes').checked;
   const wireframe = el('v3d-chk-wire').checked;
   const sliceAlpha = parseFloat(el('v3d-opacity').value || '0.90');
+  const contrast = parseFloat(el('v3d-contrast')?.value || '2.2');
   const activeRakes = Array.from(document.querySelectorAll('.v3d-rake-chk:checked')).map(c => c.value);
 
   // Clear previous scene groups
@@ -390,6 +428,7 @@ async function refreshViewer3DScene() {
         flatLit: item.isSlice,
         opacity: item.isSlice ? sliceAlpha : 1.0,
         wireframe,
+        contrast,
       });
       v3d.meshGroup.add(mesh);
       totalTris += p.n_triangles;
@@ -2195,8 +2234,8 @@ function bindEvents() {
     el('v3d-chk-probes').checked = (f === 'noise_db');
     refreshViewer3DScene();
   });
-  for (const id of ['v3d-z-slice', 'v3d-y-slice', 'v3d-chk-truck', 'v3d-chk-truck-solid', 'v3d-chk-wake', 'v3d-chk-hotspots', 'v3d-chk-probes', 'v3d-chk-wire', 'v3d-opacity']) {
-    el(id).addEventListener('change', refreshViewer3DScene);
+  for (const id of ['v3d-z-slice', 'v3d-y-slice', 'v3d-chk-truck', 'v3d-chk-truck-solid', 'v3d-chk-wake', 'v3d-chk-hotspots', 'v3d-chk-probes', 'v3d-chk-wire', 'v3d-opacity', 'v3d-contrast']) {
+    el(id)?.addEventListener('change', refreshViewer3DScene);
   }
   document.querySelectorAll('.v3d-rake-chk').forEach(c => c.addEventListener('change', refreshViewer3DScene));
   el('v3d-rakes-all')?.addEventListener('click', () => {
