@@ -361,34 +361,44 @@ def build_vantech_bed_rack(sealed: bool = False) -> trimesh.Trimesh:
             p_g_top = np.array([px, yc_bot * 0.985, z_rail + 0.21])
             parts.append(_cylinder_between(p_g_bot, p_g_top, 0.016, sections=16))
 
-            # Upper telescoping inner post:
-            # In 'open' variant, model the actual 7 cross-drilled height adjustment holes as recessed open slots/notches!
+            # Upper telescoping inner post — strictly collinear along the p_bot -> p_top axis (zero jog at collar!)
+            def _post_y(z_val: float) -> float:
+                t = (z_val - p_bot[2]) / max(p_top[2] - p_bot[2], 1e-6)
+                return yc_bot + t * (yc_top - yc_bot)
+
             if sealed:
                 parts.append(_cylinder_between(p_mid, p_top, inner_r, sections=24))
             else:
-                # Build slotted/perforated upper tube: stacked solid rings separated by 7 hole bands (10mm holes every 25mm)
+                # 7 clean cross-drilled round adjustment holes along the exact collinear post axis
                 n_holes = 7
-                hole_r = 0.0055
+                hole_r = 0.0052
                 z_start = z_collar + 0.035
                 z_end = z_bar_bot - 0.025
                 hole_zs = np.linspace(z_start, z_end, n_holes)
-                # Solid front/rear walls of tube + segmented left/right bridges leaving open through-holes along Y/X!
-                parts.append(_cylinder_between(p_mid, np.array([px, yc_top, z_start - hole_r]), inner_r, sections=20))
+                parts.append(_cylinder_between(p_mid, np.array([px, _post_y(z_start - hole_r), z_start - hole_r]), inner_r, sections=20))
                 for idx_h, hz in enumerate(hole_zs):
-                    # Two half-arc pillars leaving a real through-hole cavity at height hz!
+                    y_h = _post_y(hz)
+                    # Two half-arc pillars leaving a clean through-hole cavity centered on (px, y_h, hz)
                     for dx_pillar in (-inner_r * 0.62, inner_r * 0.62):
                         parts.append(
                             _box(
                                 px + dx_pillar - 0.006,
                                 px + dx_pillar + 0.006,
-                                yc_top - inner_r * 0.85,
-                                yc_top + inner_r * 0.85,
+                                y_h - inner_r * 0.85,
+                                y_h + inner_r * 0.85,
                                 hz - hole_r,
                                 hz + hole_r,
                             )
                         )
                     next_z = (hole_zs[idx_h + 1] - hole_r) if idx_h < n_holes - 1 else z_bar_bot
-                    parts.append(_cylinder_between(np.array([px, yc_top, hz + hole_r]), np.array([px, yc_top, next_z]), inner_r, sections=20))
+                    parts.append(
+                        _cylinder_between(
+                            np.array([px, _post_y(hz + hole_r), hz + hole_r]),
+                            np.array([px, _post_y(next_z), next_z]),
+                            inner_r,
+                            sections=20,
+                        )
+                    )
 
             # Upper inward diagonal crossbar brace
             p_ub_bot = np.array([px, yc_top, z_bar_bot - 0.09])

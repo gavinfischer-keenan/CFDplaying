@@ -214,6 +214,9 @@ def _render_2d_slice(
     probes: list[dict[str, Any]] | None = None,
     xlabel: str = "X [m]",
     ylabel: str = "Z [m]",
+    outline_vtk: Path | None = None,
+    outline_slice_axis: int | None = None,
+    outline_slice_val: float | None = None,
 ) -> bool:
     """Render a VTK cutting plane to a clean dark-mode high-DPI PNG via PyVista + Matplotlib."""
     import pyvista as pv
@@ -246,6 +249,25 @@ def _render_2d_slice(
     levels = np.linspace(vmin, vmax, 36)
     vals_clipped = np.clip(vals, vmin, vmax)
     tcf = ax.tricontourf(triang, vals_clipped, levels=levels, cmap=cmap, extend="both")
+
+    # Crisp truck & accessory silhouette outline so geometry stands out unmistakably on Cp, Velocity & Noise slices
+    if outline_vtk is not None and outline_vtk.exists():
+        try:
+            sm = pv.read(str(outline_vtk))
+            if outline_slice_axis is not None and outline_slice_val is not None:
+                normal = [0.0, 0.0, 0.0]
+                origin = [0.0, 0.0, 0.0]
+                normal[outline_slice_axis] = 1.0
+                origin[outline_slice_axis] = float(outline_slice_val)
+                sl = sm.slice(normal=normal, origin=origin)
+                if sl.n_points > 0:
+                    spts = sl.points
+                    ax.scatter(
+                        spts[:, axis_h], spts[:, axis_v],
+                        c="#ffffff", s=1.4, alpha=0.85, linewidths=0, zorder=8,
+                    )
+        except Exception:
+            pass
 
     if probes:
         for idx_p, pr in enumerate(probes):
@@ -406,8 +428,10 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
         import pyvista as pv
 
         y0_vtk = _find_surface_file(cp_dir, "centerline_y0")
+        surf_vtk_ref = _find_surface_file(cp_dir, "truck_surface")
         if y0_vtk:
             m = pv.read(str(y0_vtk))
+            y_slice_val = float(0.5 * (m.bounds[2] + m.bounds[3]))
             if "U" in m.array_names:
                 u_mag = np.linalg.norm(np.asarray(m["U"], dtype=np.float64), axis=1)
                 if _render_2d_slice(
@@ -417,6 +441,7 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
                     renders_dir / "centerline_velocity.png",
                     xlim=xlim_side, ylim=ylim_side,
                     probes=None,
+                    outline_vtk=surf_vtk_ref, outline_slice_axis=1, outline_slice_val=y_slice_val,
                 ):
                     renders["centerline_velocity"] = "centerline_velocity.png"
 
@@ -429,6 +454,7 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
                     renders_dir / "centerline_cp.png",
                     xlim=xlim_side, ylim=ylim_side,
                     probes=None,
+                    outline_vtk=surf_vtk_ref, outline_slice_axis=1, outline_slice_val=y_slice_val,
                 ):
                     renders["centerline_cp"] = "centerline_cp.png"
 
@@ -456,23 +482,26 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
                     "Acoustic Power Level Lw [dB]", "inferno", vmin_db, vmax_db,
                     renders_dir / "centerline_noise.png",
                     xlim=xlim_side, ylim=ylim_side,
-                    probes=meta.get("probes"),
+                    probes=None,
+                    outline_vtk=surf_vtk_ref, outline_slice_axis=1, outline_slice_val=y_slice_val,
                 ):
                     renders["centerline_noise"] = "centerline_noise.png"
 
         roof_vtk = _find_surface_file(cp_dir, "roof_z")
         if roof_vtk:
             mr = pv.read(str(roof_vtk))
+            z_slice_val = float(0.5 * (mr.bounds[4] + mr.bounds[5]))
             if "U" in mr.array_names:
                 u_mag_r = np.linalg.norm(np.asarray(mr["U"], dtype=np.float64), axis=1)
                 if _render_2d_slice(
                     roof_vtk, 0, 1, u_mag_r,
-                    f"Top-Down Roof / Rack Slice Velocity ({speed_mph:.0f} mph)",
+                    f"Top-Down Roof / Rack Slice Velocity at Z={z_slice_val:.2f}m ({speed_mph:.0f} mph)",
                     "Velocity |U| [m/s]", "turbo", 0.0, speed_ms * 1.4,
                     renders_dir / "roof_plan_velocity.png",
                     xlim=(bmin[0] - 0.35 * L, bmax[0] + 0.85 * L),
                     ylim=(bmin[1] - 0.6 * W, bmax[1] + 0.6 * W),
                     xlabel="X [m]", ylabel="Y [m]",
+                    outline_vtk=surf_vtk_ref, outline_slice_axis=2, outline_slice_val=z_slice_val,
                 ):
                     renders["roof_plan_velocity"] = "roof_plan_velocity.png"
 
