@@ -192,7 +192,7 @@ def build_openfoam_case(
     rans_iters = int(run_config.get("rans_iters", preset["rans_iters"]))
     delta_t = float(run_config.get("delta_t", preset.get("delta_t", 2.0e-4)))
     end_time = float(run_config.get("end_time", preset.get("end_time", 0.20)))
-    write_interval = float(run_config.get("write_interval", preset.get("write_interval", 0.05)))
+    write_interval = min(end_time, float(run_config.get("write_interval", preset.get("write_interval", 0.05))))
 
     tri_dir = case_dir / "constant" / "triSurface"
     tri_dir.mkdir(parents=True, exist_ok=True)
