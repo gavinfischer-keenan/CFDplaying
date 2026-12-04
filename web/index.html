@@ -312,98 +312,55 @@
         <!-- Hero KPI Grid -->
         <div class="kpi-grid" id="res-kpis"></div>
 
-        <!-- Per-Part Drag Breakdown + Convergence -->
+        <!-- Primary Visualizations (3 Clean Squares: 2 Static Slice Views + 1 Interactive 3D Square) -->
+        <div class="card">
+          <div class="card-header">
+            <h3>Flow Visualizations</h3>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span class="hint">Click a static view to switch slices/fields · Click the 3D square to spin in 3D</span>
+              <button type="button" class="btn-secondary hidden" id="btn-gen-diagnostics">Extract 9-Slice + 3D Streamers</button>
+            </div>
+          </div>
+          <div id="hunter-status" class="status-msg"></div>
+          <div id="res-renders-grid" class="renders-grid-3"></div>
+        </div>
+
+        <!-- Per-Part Drag Breakdown + Solution Hunter Hotspots -->
         <div class="grid-2">
           <div class="card">
             <h3>Per-Component Drag Breakdown</h3>
             <div id="res-part-table"></div>
             <div id="res-part-chart" class="plot-box-sm"></div>
           </div>
-          <div class="card">
-            <h3>Aerodynamic Convergence (Cd / Cl)</h3>
-            <div id="res-cd-chart" class="plot-box-md"></div>
+          <div class="card" id="solution-hunter-card">
+            <div class="card-header">
+              <h3>Solution Hunter — Top Drag &amp; Noise Hotspots</h3>
+              <button type="button" class="btn-xs hidden" id="btn-hunter-3d">Drag Density &amp; Wake in 3D ⟳</button>
+            </div>
+            <div id="hunter-grid" class="hunter-stack"></div>
+            <div id="hunter-fab-strip" class="chip-box" style="margin-top:10px;"></div>
           </div>
         </div>
 
-        <!-- Solution Hunter Automated Diagnosis Card -->
-        <div class="card" id="solution-hunter-card">
-          <div class="card-header">
-            <h3>Solution Hunter — Automated Drag &amp; Noise Hotspots</h3>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <button type="button" class="btn-secondary hidden" id="btn-gen-diagnostics">Extract 9-Slice + 3D Streamers + Solution Hunter</button>
-              <button type="button" class="btn-primary hidden" id="btn-hunter-3d">Inspect Drag Density &amp; Wake Balloons in 3D ⟳</button>
-            </div>
-          </div>
-          <div id="hunter-status" class="status-msg"></div>
-          <div id="hunter-grid" class="hunter-grid"></div>
-          <div id="hunter-fab-strip" class="chip-box" style="margin-top:10px;"></div>
-        </div>
-
-        <!-- 9-Slice MRI Explorer (4 Horizontal Z-Levels + 5 Vertical Y-Cuts) -->
-        <div class="card hidden" id="mri-explorer-card">
-          <div class="card-header">
-            <h3>9-Slice MRI Flow Explorer (4 Horizontal Levels × 5 Vertical Cuts)</h3>
-            <div class="pill-group" id="mri-field-pills">
-              <button type="button" class="btn-xs mri-field-btn active" data-field="u_mag">Velocity |U|</button>
-              <button type="button" class="btn-xs mri-field-btn" data-field="cp">Pressure Cp</button>
-              <button type="button" class="btn-xs mri-field-btn" data-field="noise_db">Broadband Noise</button>
-            </div>
-          </div>
-          <div class="grid-2">
-            <div class="mri-pane">
-              <div class="mri-tabs" id="mri-z-tabs"></div>
-              <div class="render-card">
-                <div class="render-img-wrap" id="mri-z-wrap">
-                  <img id="mri-z-img" src="" alt="Horizontal Z slice" />
-                  <span class="render-zoom-tag">Click to Zoom ⤢</span>
-                </div>
-                <div class="render-caption">
-                  <span id="mri-z-caption">—</span>
-                  <button type="button" class="btn-xs" id="mri-z-3d">Spin in 3D ⟳</button>
-                </div>
-              </div>
-            </div>
-            <div class="mri-pane">
-              <div class="mri-tabs" id="mri-y-tabs"></div>
-              <div class="render-card">
-                <div class="render-img-wrap" id="mri-y-wrap">
-                  <img id="mri-y-img" src="" alt="Vertical Y slice" />
-                  <span class="render-zoom-tag">Click to Zoom ⤢</span>
-                </div>
-                <div class="render-caption">
-                  <span id="mri-y-caption">—</span>
-                  <button type="button" class="btn-xs" id="mri-y-3d">Spin in 3D ⟳</button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Flow & Broadband Noise Visuals -->
+        <!-- Aeroacoustics Lab (full charts on Whistle Hunter runs; compact 1-line jump bar on steady RANS runs) -->
         <div class="card">
           <div class="card-header">
-            <h3>Flow Field, Pressure &amp; Broadband Noise Source Visualizations</h3>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <span class="hint">Click any picture to blow up · Click 3D viewer to spin</span>
-              <button type="button" class="btn-primary hidden" id="btn-launch-3d-viewer">Launch Interactive 3D Spin Viewer</button>
-            </div>
-          </div>
-          <div id="res-renders-grid" class="renders-grid"></div>
-        </div>
-
-        <!-- Aeroacoustics Lab -->
-        <div class="card">
-          <div class="card-header">
-            <h3>Aeroacoustics Lab — Virtual Microphones, Whistle Detector &amp; Audio Preview</h3>
+            <h3>Aeroacoustics Lab — Virtual Microphones, Whistle Detector &amp; Audio</h3>
             <span id="acoustics-summary-badge" class="badge"></span>
           </div>
           <div id="acoustics-whistles" class="whistle-strip"></div>
-          <div id="res-acoustics-plots" class="grid-2">
+          <div id="res-acoustics-plots" class="grid-2 hidden">
             <div id="res-acoustics-fft" class="plot-box-md"></div>
             <div id="res-acoustics-oct" class="plot-box-md"></div>
           </div>
           <div id="acoustics-audio-grid" class="audio-grid"></div>
         </div>
+
+        <!-- Collapsible Solver Convergence -->
+        <details class="card" id="res-conv-details">
+          <summary style="cursor:pointer;font-weight:600;color:#cbd5e1;font-size:13px;">Solver Convergence History (Cd / Cl)</summary>
+          <div id="res-cd-chart" class="plot-box-sm" style="margin-top:10px;"></div>
+        </details>
       </div>
     </section>
 
@@ -512,7 +469,25 @@
   </main>
 
   <!-- IMAGE LIGHTBOX MODAL (Click picture to blow up, click again to shrink) -->
+  <!-- IMAGE LIGHTBOX + INTERACTIVE SLICE VIEWER MODAL -->
   <div id="img-lightbox" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div id="lb-slice-bar" class="lb-slice-bar hidden">
+      <div class="lb-bar-row">
+        <div class="pill-group" id="lb-group-pills">
+          <button type="button" class="btn-xs lb-group-btn" data-group="vertical">Side Cuts (5)</button>
+          <button type="button" class="btn-xs lb-group-btn" data-group="horizontal">Top-Down (4)</button>
+        </div>
+        <div class="pill-group" id="lb-field-pills">
+          <button type="button" class="btn-xs lb-field-btn" data-field="u_mag">Velocity |U|</button>
+          <button type="button" class="btn-xs lb-field-btn" data-field="cp">Pressure Cp</button>
+          <button type="button" class="btn-xs lb-field-btn" data-field="noise_db">Broadband Noise</button>
+        </div>
+        <div style="display:flex;gap:6px;margin-left:auto;">
+          <button type="button" class="btn-xs" id="lb-close-btn">✕ Close</button>
+        </div>
+      </div>
+      <div class="lb-bar-row" id="lb-level-pills"></div>
+    </div>
     <div class="lightbox-inner">
       <button type="button" class="lightbox-nav prev" id="lb-prev" title="Previous (Left Arrow)">&#10094;</button>
       <figure class="lightbox-figure" id="lb-figure" title="Click image to shrink back down">
@@ -521,7 +496,7 @@
       </figure>
       <button type="button" class="lightbox-nav next" id="lb-next" title="Next (Right Arrow)">&#10095;</button>
     </div>
-    <div class="lightbox-hint">Click image or press Esc to shrink back down · ← / → to browse</div>
+    <div class="lightbox-hint">Click image or press Esc to close · ← / → to step through slices</div>
   </div>
 
   <!-- INTERACTIVE 3D FIELD VIEWER MODAL (Spin 3D Surface Cp, Velocity & Noise Slices) -->

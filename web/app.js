@@ -42,13 +42,96 @@ function activeOffsetsPayload() {
   return out;
 }
 
-// ---------- Image Lightbox (Click to Blow Up / Click to Shrink) ----------
+// ---------- Image Lightbox + Static Slice Switcher (Click to Expand / Click Image or Esc to Close) ----------
+const lbSliceState = {
+  active: false,
+  group: 'vertical',   // 'vertical' | 'horizontal'
+  key: 'y3_centerline',
+  field: 'u_mag',      // 'u_mag' | 'cp' | 'noise_db'
+};
+
 function openLightbox(items, startIdx = 0) {
   if (!items || !items.length) return;
+  lbSliceState.active = false;
+  el('lb-slice-bar')?.classList.add('hidden');
   state.lightboxItems = items;
   state.lightboxIndex = Math.max(0, Math.min(startIdx, items.length - 1));
   updateLightboxView();
   el('img-lightbox').classList.remove('hidden');
+}
+
+function openSliceLightbox(group = 'vertical', sliceKey = null, field = 'u_mag') {
+  const run = state.activeResultRun;
+  const slices = state.activeDiagnostics?.slices || {};
+  const zKeys = ['z1_roof', 'z2_windows', 'z3_doors', 'z4_wheels'].filter(k => slices[k]);
+  const yKeys = ['y1_driver_outer', 'y2_driver_quarter', 'y3_centerline', 'y4_pass_quarter', 'y5_pass_outer'].filter(k => slices[k]);
+  if (!run || (!zKeys.length && !yKeys.length)) return false;
+
+  lbSliceState.active = true;
+  lbSliceState.group = group === 'horizontal' ? 'horizontal' : 'vertical';
+  lbSliceState.field = field || 'u_mag';
+  const keys = lbSliceState.group === 'horizontal' ? zKeys : yKeys;
+  lbSliceState.key = (sliceKey && keys.includes(sliceKey))
+    ? sliceKey
+    : (lbSliceState.group === 'vertical' && keys.includes('y3_centerline') ? 'y3_centerline' : keys[0]);
+
+  el('lb-slice-bar')?.classList.remove('hidden');
+  renderSliceLightboxView();
+  el('img-lightbox').classList.remove('hidden');
+  return true;
+}
+
+function renderSliceLightboxView() {
+  const run = state.activeResultRun;
+  const slices = state.activeDiagnostics?.slices || {};
+  if (!run) return;
+  const zKeys = ['z1_roof', 'z2_windows', 'z3_doors', 'z4_wheels'].filter(k => slices[k]);
+  const yKeys = ['y1_driver_outer', 'y2_driver_quarter', 'y3_centerline', 'y4_pass_quarter', 'y5_pass_outer'].filter(k => slices[k]);
+  const keys = lbSliceState.group === 'horizontal' ? zKeys : yKeys;
+  if (!keys.length) return;
+  if (!keys.includes(lbSliceState.key)) {
+    lbSliceState.key = (lbSliceState.group === 'vertical' && keys.includes('y3_centerline')) ? 'y3_centerline' : keys[0];
+  }
+
+  document.querySelectorAll('.lb-group-btn').forEach(b => b.classList.toggle('active', b.dataset.group === lbSliceState.group));
+  document.querySelectorAll('.lb-field-btn').forEach(b => b.classList.toggle('active', b.dataset.field === lbSliceState.field));
+
+  const levelBar = el('lb-level-pills');
+  if (levelBar) {
+    levelBar.innerHTML = keys.map(k => `
+      <button type="button" class="btn-xs lb-level-btn ${k === lbSliceState.key ? 'active' : ''}" data-key="${k}">${slices[k].short}</button>
+    `).join('');
+    levelBar.querySelectorAll('.lb-level-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        lbSliceState.key = btn.dataset.key;
+        renderSliceLightboxView();
+      });
+    });
+  }
+
+  const s = slices[lbSliceState.key];
+  const imgFile = s?.images?.[lbSliceState.field] || Object.values(s?.images || {})[0];
+  const fieldNames = { u_mag: 'Velocity |U|', cp: 'Pressure Cp', noise_db: 'Broadband Noise' };
+  const idx = keys.indexOf(lbSliceState.key);
+  if (imgFile) {
+    el('lb-img').src = `/api/runs/${run.id}/files/${imgFile}`;
+  }
+  el('lb-caption').textContent = `${s?.label || lbSliceState.key} — ${fieldNames[lbSliceState.field] || lbSliceState.field} (${idx + 1} / ${keys.length})`;
+  el('lb-prev').classList.toggle('hidden', keys.length <= 1);
+  el('lb-next').classList.toggle('hidden', keys.length <= 1);
+}
+
+function stepSliceLightbox(delta) {
+  const slices = state.activeDiagnostics?.slices || {};
+  const keys = (lbSliceState.group === 'horizontal'
+    ? ['z1_roof', 'z2_windows', 'z3_doors', 'z4_wheels']
+    : ['y1_driver_outer', 'y2_driver_quarter', 'y3_centerline', 'y4_pass_quarter', 'y5_pass_outer']
+  ).filter(k => slices[k]);
+  if (!keys.length) return;
+  const idx = Math.max(0, keys.indexOf(lbSliceState.key));
+  lbSliceState.key = keys[(idx + delta + keys.length) % keys.length];
+  renderSliceLightboxView();
 }
 
 function updateLightboxView() {
@@ -62,6 +145,7 @@ function updateLightboxView() {
 }
 
 function closeLightbox() {
+  lbSliceState.active = false;
   el('img-lightbox').classList.add('hidden');
 }
 
@@ -1381,118 +1465,139 @@ async function loadRunDetails(runId) {
     }, { displayModeBar: false, responsive: true });
   }
 
-  // Load Solution Hunter & 9-Slice MRI Diagnostics
+  // Set activeResultRun BEFORE rendering diagnostics & visuals
+  state.activeResultRun = run;
+
+  // Load Solution Hunter & 9-Slice Diagnostics
   let diag = { available: false };
   try {
     diag = await api(`/api/runs/${runId}/diagnostics`);
   } catch (_) {}
   state.activeDiagnostics = diag;
-  renderSolutionHunterAndMRI(run, diag);
 
-  // Renders Gallery (click any picture to blow up; click 3D Surface Cp or "Spin in 3D" to launch interactive 3D viewer)
-  state.activeResultRun = run;
   let avail3d = [];
   try {
     const s3d = await api(`/api/runs/${runId}/field3d/surfaces`);
     avail3d = s3d.surfaces || [];
   } catch (_) {}
   state.activeResultSurfaces = avail3d;
-  el('btn-launch-3d-viewer').classList.toggle('hidden', !avail3d.length);
 
-  const renderLabels = {
-    centerline_velocity: 'Centerline Velocity Magnitude (Side View)',
-    centerline_cp: 'Centerline Pressure Coefficient Cp (Stagnation & Suction)',
-    centerline_noise: 'Broadband Wind Noise Source Map (Proudman Acoustic Power dB + Mics)',
-    roof_plan_velocity: 'Top-Down Roof / Rack Slice Velocity',
-    surface_cp: '3D Truck Surface Pressure Cp',
-  };
-  const render3dPresets = {
-    surface_cp: { field: 'cp', showTruck: true, solidTruck: false, showY0: false, showRoof: false, cam: 'iso' },
-    centerline_velocity: { field: 'u_mag', showTruck: true, solidTruck: true, showY0: true, showRoof: false, cam: 'side' },
-    centerline_cp: { field: 'cp', showTruck: true, solidTruck: false, showY0: true, showRoof: false, cam: 'iso' },
-    centerline_noise: { field: 'noise_db', showTruck: true, solidTruck: true, showY0: true, showRoof: false, cam: 'iso' },
-    roof_plan_velocity: { field: 'u_mag', showTruck: true, solidTruck: true, showY0: false, showRoof: true, cam: 'roof' },
-  };
-
-  const renders = m.renders || {};
-  const entries = Object.entries(renders);
-  const lightboxItems = entries.map(([key, file]) => ({
-    src: `/api/runs/${runId}/files/${file}`,
-    caption: renderLabels[key] || key,
-  }));
-
-  const rg = el('res-renders-grid');
-  if (!entries.length) {
-    rg.innerHTML = '<div class="empty-state">No flow renders generated for this run.</div>';
-  } else {
-    rg.innerHTML = entries.map(([key, file], idx) => {
-      const is3dPrimary = key === 'surface_cp' && avail3d.includes('truck_surface');
-      const has3d = avail3d.length > 0 && render3dPresets[key];
-      const tag = is3dPrimary ? '3D Interactive · Click to Spin ⟳' : 'Click to Zoom ⤢';
-      return `
-        <div class="render-card">
-          <div class="render-img-wrap" data-idx="${idx}" data-key="${key}" data-primary3d="${is3dPrimary ? '1' : '0'}">
-            <img src="/api/runs/${runId}/files/${file}" alt="${key}" loading="lazy" />
-            <span class="render-zoom-tag">${tag}</span>
-          </div>
-          <div class="render-caption">
-            <span>${renderLabels[key] || key}</span>
-            <div style="display:flex;gap:6px;flex-shrink:0;">
-              ${is3dPrimary ? `<button type="button" class="btn-xs btn-zoom-2d" data-idx="${idx}">2D Zoom</button>` : ''}
-              ${has3d ? `<button type="button" class="btn-xs btn-spin-3d" data-key="${key}">Spin in 3D ⟳</button>` : ''}
-            </div>
-          </div>
-        </div>
-      `;
-    }).join('');
-
-    rg.querySelectorAll('.render-img-wrap').forEach(wrap => {
-      wrap.addEventListener('click', () => {
-        const key = wrap.dataset.key;
-        const idx = parseInt(wrap.dataset.idx, 10);
-        if (wrap.dataset.primary3d === '1') {
-          open3DViewer(runId, run.name, render3dPresets[key]);
-        } else {
-          openLightbox(lightboxItems, idx);
-        }
-      });
-    });
-    rg.querySelectorAll('.btn-zoom-2d').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        openLightbox(lightboxItems, parseInt(btn.dataset.idx, 10));
-      });
-    });
-    rg.querySelectorAll('.btn-spin-3d').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        open3DViewer(runId, run.name, render3dPresets[btn.dataset.key]);
-      });
-    });
-  }
+  renderSolutionHunter(run, diag);
+  renderCleanVisualSquares(run, m, diag, avail3d);
 
   // Aeroacoustics Lab
   renderAcousticsSection(runId, ac);
 }
 
-function renderSolutionHunterAndMRI(run, diag) {
+function renderCleanVisualSquares(run, m, diag, avail3d) {
+  const rg = el('res-renders-grid');
+  const renders = m.renders || {};
+  const slices = diag?.slices || {};
+  const hasMultiSlices = Object.keys(slices).length > 0;
+  const runId = run.id;
+
+  const sideThumb = slices.y3_centerline?.images?.u_mag || renders.centerline_velocity;
+  const topThumb = slices.z1_roof?.images?.u_mag || renders.roof_plan_velocity;
+  const surfThumb = renders.surface_cp;
+
+  // Fallback legacy static lightbox items if 9-slice diagnostics haven't been extracted yet
+  const legacyItems = [
+    renders.centerline_velocity && { src: `/api/runs/${runId}/files/${renders.centerline_velocity}`, caption: 'Centerline Velocity (Side View)' },
+    renders.centerline_cp && { src: `/api/runs/${runId}/files/${renders.centerline_cp}`, caption: 'Centerline Pressure Cp (Side View)' },
+    renders.centerline_noise && { src: `/api/runs/${runId}/files/${renders.centerline_noise}`, caption: 'Broadband Wind Noise (Side View)' },
+    renders.roof_plan_velocity && { src: `/api/runs/${runId}/files/${renders.roof_plan_velocity}`, caption: 'Top-Down Roof / Rack Slice Velocity' },
+  ].filter(Boolean);
+
+  const cards = [];
+  if (sideThumb) {
+    cards.push(`
+      <div class="render-card">
+        <div class="render-img-wrap" data-card="side">
+          <img src="/api/runs/${runId}/files/${sideThumb}" alt="Side View Slices" loading="lazy" />
+          <span class="render-zoom-tag">${hasMultiSlices ? '5 Vertical Cuts · Click to Slice ⤢' : 'Click to Expand ⤢'}</span>
+        </div>
+        <div class="render-caption">
+          <strong>Side Views</strong>
+          <span class="hint">${hasMultiSlices ? '5 Y-Cuts · Velocity / Cp / Noise' : 'Velocity / Cp / Noise'}</span>
+        </div>
+      </div>
+    `);
+  }
+  if (topThumb) {
+    cards.push(`
+      <div class="render-card">
+        <div class="render-img-wrap" data-card="top">
+          <img src="/api/runs/${runId}/files/${topThumb}" alt="Top-Down Slices" loading="lazy" />
+          <span class="render-zoom-tag">${hasMultiSlices ? '4 Horizontal Levels · Click to Slice ⤢' : 'Click to Expand ⤢'}</span>
+        </div>
+        <div class="render-caption">
+          <strong>Top-Down Views</strong>
+          <span class="hint">${hasMultiSlices ? '4 Z-Levels · Roof → Wheels' : 'Roof / Rack Plan Slice'}</span>
+        </div>
+      </div>
+    `);
+  }
+  if (surfThumb) {
+    const can3d = avail3d.includes('truck_surface');
+    cards.push(`
+      <div class="render-card render-card-3d">
+        <div class="render-img-wrap" data-card="3d">
+          <img src="/api/runs/${runId}/files/${surfThumb}" alt="3D Wind Tunnel" loading="lazy" />
+          <span class="render-zoom-tag" style="border-color:#38bdf8;color:#7dd3fc;">${can3d ? 'Interactive 3D · Click to Spin ⟳' : '3D Surface Cp'}</span>
+        </div>
+        <div class="render-caption">
+          <strong>Interactive 3D Wind Tunnel</strong>
+          <span class="hint">Spin · Streamers · Wake · Drag Map</span>
+        </div>
+      </div>
+    `);
+  }
+
+  if (!cards.length) {
+    rg.innerHTML = '<div class="empty-state">No flow renders generated for this run.</div>';
+    return;
+  }
+  rg.innerHTML = cards.join('');
+
+  rg.querySelectorAll('.render-img-wrap').forEach(wrap => {
+    wrap.addEventListener('click', () => {
+      const kind = wrap.dataset.card;
+      if (kind === '3d') {
+        if (avail3d.includes('truck_surface')) {
+          open3DViewer(runId, run.name, { field: 'cp', showTruck: true, solidTruck: false, rakes: ['rake_roof'], cam: 'iso' });
+        } else {
+          openLightbox([{ src: `/api/runs/${runId}/files/${surfThumb}`, caption: '3D Surface Pressure Cp' }], 0);
+        }
+      } else if (kind === 'top') {
+        if (!openSliceLightbox('horizontal', 'z1_roof', 'u_mag')) {
+          const idx = Math.max(0, legacyItems.findIndex(x => x.src.includes('roof_plan')));
+          openLightbox(legacyItems, idx);
+        }
+      } else {
+        if (!openSliceLightbox('vertical', 'y3_centerline', 'u_mag')) {
+          openLightbox(legacyItems, 0);
+        }
+      }
+    });
+  });
+}
+
+function renderSolutionHunter(run, diag) {
   const genBtn = el('btn-gen-diagnostics');
   const h3dBtn = el('btn-hunter-3d');
   const hGrid = el('hunter-grid');
   const hStatus = el('hunter-status');
-  const mriCard = el('mri-explorer-card');
 
   hStatus.textContent = '';
   if (!diag || !diag.available) {
-    genBtn.classList.remove('hidden');
-    h3dBtn.classList.add('hidden');
-    mriCard.classList.add('hidden');
-    hGrid.innerHTML = '<div class="empty-state">Click <strong>Extract 9-Slice + 3D Streamers + Solution Hunter</strong> above (~10 sec, zero re-solving) to unlock the full MRI slice stack, 3D smoke-wand streamers, Wake Balloons, and automated drag/noise hotspots for this run.</div>';
+    genBtn?.classList.remove('hidden');
+    h3dBtn?.classList.add('hidden');
+    hGrid.innerHTML = '<div class="empty-state">Click <strong>Extract 9-Slice + 3D Streamers</strong> above (~15 sec, zero re-solving) to generate all 9 static slices, 3D streamers, Wake Balloons, and drag/noise hotspots for this run.</div>';
     return;
   }
 
-  genBtn.classList.add('hidden');
-  h3dBtn.classList.remove('hidden');
+  genBtn?.classList.add('hidden');
+  h3dBtn?.classList.remove('hidden');
 
   const hs = diag.solution_hunter?.hotspots || [];
   if (!hs.length) {
@@ -1526,58 +1631,6 @@ function renderSolutionHunterAndMRI(run, diag) {
         });
       });
     });
-  }
-
-  // 9-Slice MRI Explorer
-  const slices = diag.slices || {};
-  const zKeys = ['z1_roof', 'z2_windows', 'z3_doors', 'z4_wheels'].filter(k => slices[k]);
-  const yKeys = ['y1_driver_outer', 'y2_driver_quarter', 'y3_centerline', 'y4_pass_quarter', 'y5_pass_outer'].filter(k => slices[k]);
-  if (!zKeys.length && !yKeys.length) {
-    mriCard.classList.add('hidden');
-    return;
-  }
-  mriCard.classList.remove('hidden');
-  if (!slices[state.mriZKey] && zKeys.length) state.mriZKey = zKeys[0];
-  if (!slices[state.mriYKey] && yKeys.length) state.mriYKey = yKeys[0];
-
-  el('mri-z-tabs').innerHTML = zKeys.map(k => `
-    <button type="button" class="btn-xs mri-tab-btn ${k === state.mriZKey ? 'active' : ''}" data-group="z" data-key="${k}">${slices[k].short}</button>
-  `).join('');
-  el('mri-y-tabs').innerHTML = yKeys.map(k => `
-    <button type="button" class="btn-xs mri-tab-btn ${k === state.mriYKey ? 'active' : ''}" data-group="y" data-key="${k}">${slices[k].short}</button>
-  `).join('');
-
-  el('mri-z-tabs').querySelectorAll('.mri-tab-btn').forEach(b => b.addEventListener('click', () => {
-    state.mriZKey = b.dataset.key;
-    updateMRIPanes();
-  }));
-  el('mri-y-tabs').querySelectorAll('.mri-tab-btn').forEach(b => b.addEventListener('click', () => {
-    state.mriYKey = b.dataset.key;
-    updateMRIPanes();
-  }));
-
-  updateMRIPanes();
-}
-
-function updateMRIPanes() {
-  const run = state.activeResultRun;
-  const slices = state.activeDiagnostics?.slices || {};
-  if (!run) return;
-  const f = state.mriField;
-
-  document.querySelectorAll('.mri-field-btn').forEach(b => b.classList.toggle('active', b.dataset.field === f));
-  document.querySelectorAll('#mri-z-tabs .mri-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.key === state.mriZKey));
-  document.querySelectorAll('#mri-y-tabs .mri-tab-btn').forEach(b => b.classList.toggle('active', b.dataset.key === state.mriYKey));
-
-  const sz = slices[state.mriZKey];
-  if (sz && sz.images?.[f]) {
-    el('mri-z-img').src = `/api/runs/${run.id}/files/${sz.images[f]}`;
-    el('mri-z-caption').textContent = sz.label;
-  }
-  const sy = slices[state.mriYKey];
-  if (sy && sy.images?.[f]) {
-    el('mri-y-img').src = `/api/runs/${run.id}/files/${sy.images[f]}`;
-    el('mri-y-caption').textContent = sy.label;
   }
 }
 
@@ -2045,37 +2098,69 @@ function bindEvents() {
   el('multi-ref-run')?.addEventListener('change', renderMultiComparePlots);
   el('multi-ref-mpg')?.addEventListener('change', renderMultiComparePlots);
 
-  // Lightbox controls (click picture or backdrop to shrink back down!)
+  // Lightbox + Static Slice Switcher controls (click image or backdrop to close; bar buttons stay open!)
   el('img-lightbox').addEventListener('click', (e) => {
-    if (e.target.closest('.lightbox-nav')) return;
+    if (e.target.closest('.lightbox-nav') || e.target.closest('#lb-slice-bar')) return;
     closeLightbox();
+  });
+  el('lb-close-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeLightbox();
+  });
+  document.querySelectorAll('.lb-group-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      lbSliceState.group = btn.dataset.group;
+      renderSliceLightboxView();
+    });
+  });
+  document.querySelectorAll('.lb-field-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      lbSliceState.field = btn.dataset.field;
+      renderSliceLightboxView();
+    });
   });
   el('lb-prev').addEventListener('click', (e) => {
     e.stopPropagation();
-    state.lightboxIndex = (state.lightboxIndex - 1 + state.lightboxItems.length) % state.lightboxItems.length;
-    updateLightboxView();
+    if (lbSliceState.active) {
+      stepSliceLightbox(-1);
+    } else {
+      state.lightboxIndex = (state.lightboxIndex - 1 + state.lightboxItems.length) % state.lightboxItems.length;
+      updateLightboxView();
+    }
   });
   el('lb-next').addEventListener('click', (e) => {
     e.stopPropagation();
-    state.lightboxIndex = (state.lightboxIndex + 1) % state.lightboxItems.length;
-    updateLightboxView();
+    if (lbSliceState.active) {
+      stepSliceLightbox(1);
+    } else {
+      state.lightboxIndex = (state.lightboxIndex + 1) % state.lightboxItems.length;
+      updateLightboxView();
+    }
   });
 
-  // Solution Hunter & 9-Slice MRI event bindings
+  // Resize convergence plot when expanded
+  el('res-conv-details')?.addEventListener('toggle', (e) => {
+    if (e.target.open) setTimeout(() => Plotly.Plots.resize('res-cd-chart'), 50);
+  });
+
+  // Solution Hunter diagnostics extraction
   el('btn-gen-diagnostics')?.addEventListener('click', async () => {
     const run = state.activeResultRun;
     if (!run) return;
     const st = el('hunter-status');
     st.className = 'status-msg';
-    st.textContent = 'Running zero-recompute 9-slice + 3D streamers + Solution Hunter (~10-20 sec)...';
+    st.textContent = 'Extracting 9 slices + 3D streamers + Solution Hunter (~15 sec)...';
     el('btn-gen-diagnostics').disabled = true;
     try {
       const diag = await api(`/api/runs/${run.id}/diagnostics/generate`, { method: 'POST' });
       state.activeDiagnostics = diag;
       const s3d = await api(`/api/runs/${run.id}/field3d/surfaces`);
       state.activeResultSurfaces = s3d.surfaces || [];
-      renderSolutionHunterAndMRI(run, diag);
-      st.textContent = 'Diagnostics extracted!';
+      renderSolutionHunter(run, diag);
+      renderCleanVisualSquares(run, run.metrics || {}, diag, state.activeResultSurfaces);
+      st.textContent = '9-Slice views & 3D streamers ready! Click Side Views or Top-Down Views above.';
     } catch (err) {
       st.className = 'status-msg err';
       st.textContent = err.message;
@@ -2097,50 +2182,7 @@ function bindEvents() {
     });
   });
 
-  document.querySelectorAll('.mri-field-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.mriField = btn.dataset.field;
-      updateMRIPanes();
-    });
-  });
-
-  el('mri-z-wrap')?.addEventListener('click', () => {
-    const run = state.activeResultRun;
-    const slices = state.activeDiagnostics?.slices || {};
-    const keys = ['z1_roof', 'z2_windows', 'z3_doors', 'z4_wheels'].filter(k => slices[k]?.images?.[state.mriField]);
-    const items = keys.map(k => ({ src: `/api/runs/${run.id}/files/${slices[k].images[state.mriField]}`, caption: slices[k].label }));
-    openLightbox(items, Math.max(0, keys.indexOf(state.mriZKey)));
-  });
-
-  el('mri-y-wrap')?.addEventListener('click', () => {
-    const run = state.activeResultRun;
-    const slices = state.activeDiagnostics?.slices || {};
-    const keys = ['y1_driver_outer', 'y2_driver_quarter', 'y3_centerline', 'y4_pass_quarter', 'y5_pass_outer'].filter(k => slices[k]?.images?.[state.mriField]);
-    const items = keys.map(k => ({ src: `/api/runs/${run.id}/files/${slices[k].images[state.mriField]}`, caption: slices[k].label }));
-    openLightbox(items, Math.max(0, keys.indexOf(state.mriYKey)));
-  });
-
-  el('mri-z-3d')?.addEventListener('click', () => {
-    if (!state.activeResultRun) return;
-    open3DViewer(state.activeResultRun.id, state.activeResultRun.name, {
-      field: state.mriField, showTruck: true, solidTruck: state.mriField === 'u_mag', zSlice: state.mriZKey, cam: 'top',
-    });
-  });
-
-  el('mri-y-3d')?.addEventListener('click', () => {
-    if (!state.activeResultRun) return;
-    open3DViewer(state.activeResultRun.id, state.activeResultRun.name, {
-      field: state.mriField, showTruck: true, solidTruck: state.mriField === 'u_mag', ySlice: state.mriYKey, cam: 'side',
-    });
-  });
-
-  // 3D Viewer Modal controls
-  el('btn-launch-3d-viewer').addEventListener('click', () => {
-    if (!state.activeResultRun) return;
-    open3DViewer(state.activeResultRun.id, state.activeResultRun.name, {
-      field: 'cp', showTruck: true, solidTruck: false, rakes: ['rake_roof'], cam: 'iso',
-    });
-  });
+  // 3D Viewer Modal controls (opened from the single 3D square or Solution Hunter)
   el('v3d-close').addEventListener('click', close3DViewer);
   el('viewer3d-modal').addEventListener('click', (e) => {
     if (e.target === el('viewer3d-modal')) close3DViewer();

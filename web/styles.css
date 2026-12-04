@@ -645,3 +645,39 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
   font-size: 11px;
   color: var(--muted);
 }
+
+.renders-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+@media (max-width: 1050px) { .renders-grid-3 { grid-template-columns: 1fr; } }
+.render-card-3d { border-color: rgba(56, 189, 248, 0.45); }
+.hunter-stack { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; }
+
+.lb-slice-bar {
+  width: min(92vw, 1080px);
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lb-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lb-group-btn.active, .lb-field-btn.active, .lb-level-btn.active {
+  background: var(--accent);
+  color: #090d14;
+  border-color: var(--accent);
+  font-weight: 700;
+}
+.lightbox-figure img {
+  max-height: 74vh;
+}
