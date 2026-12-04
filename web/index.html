@@ -29,7 +29,7 @@
       <button class="nav-btn active" data-tab="garage">1. Garage &amp; 3D Assembly</button>
       <button class="nav-btn" data-tab="tunnel">2. Wind Tunnel Runner</button>
       <button class="nav-btn" data-tab="results">3. Results &amp; Acoustics</button>
-      <button class="nav-btn" data-tab="compare">4. A/B Mod Compare</button>
+      <button class="nav-btn" data-tab="compare">4. Batch &amp; Multi-Compare</button>
     </nav>
 
     <div class="sys-pills" id="sys-pills">
@@ -343,9 +343,71 @@
       </div>
     </section>
 
-    <!-- TAB 4: A/B MOD COMPARE -->
+    <!-- TAB 4: BATCH EXPERIMENT MATRIX & MULTI-SETUP COMPARE -->
     <section class="tab-panel" id="tab-compare">
+      <!-- Part A: Multi-Setup Batch Queue Launcher -->
       <div class="card">
+        <div class="card-header">
+          <h3>1. Queue Multi-Setup Experiment Batch (Let .5.10 Run All Selected Setups)</h3>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn-xs" id="btn-batch-all">Check All</button>
+            <button type="button" class="btn-xs" id="btn-batch-none">Clear</button>
+          </div>
+        </div>
+        <div id="batch-setups-grid" class="batch-grid"></div>
+        <div class="batch-controls">
+          <label class="field">
+            <span>Simulation Preset</span>
+            <select id="batch-preset"></select>
+          </label>
+          <label class="field">
+            <span>Speed [mph]</span>
+            <input type="number" id="batch-speed" value="70" min="15" max="150" step="5" />
+          </label>
+          <label class="field">
+            <span>Yaw [°]</span>
+            <input type="number" id="batch-yaw" value="0" min="-20" max="20" step="1" />
+          </label>
+          <label class="field">
+            <span>CPU Cores</span>
+            <input type="number" id="batch-cores" value="20" min="2" max="24" step="2" />
+          </label>
+          <button type="button" class="btn-primary lg" id="btn-launch-batch">Queue Checked Setups</button>
+        </div>
+        <div id="batch-msg" class="status-msg"></div>
+      </div>
+
+      <!-- Part B: Full Multi-Setup Comparison Plots & Ranked Leaderboard -->
+      <div class="card">
+        <div class="card-header">
+          <h3>2. Full Multi-Setup Comparison Leaderboard &amp; Plots</h3>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <label class="v3d-inline">
+              <span>Reference Baseline:</span>
+              <select id="multi-ref-run"></select>
+            </label>
+            <label class="v3d-inline">
+              <span>Ref Hwy MPG:</span>
+              <input type="number" id="multi-ref-mpg" value="21.0" step="0.5" min="8" max="60" style="width:72px;" />
+            </label>
+            <button type="button" class="btn-secondary" id="btn-multi-refresh">Update Multi-Plots</button>
+          </div>
+        </div>
+        <div id="multi-runs-checks" class="chip-box" style="margin-bottom:12px;"></div>
+        <div id="multi-table-wrap"></div>
+        <div class="grid-2" style="margin-top:12px;">
+          <div id="multi-drag-chart" class="plot-box-md"></div>
+          <div id="multi-pareto-chart" class="plot-box-md"></div>
+        </div>
+        <div class="grid-2" style="margin-top:12px;">
+          <div id="multi-parts-chart" class="plot-box-md"></div>
+          <div id="multi-acoustics-chart" class="plot-box-md"></div>
+        </div>
+      </div>
+
+      <!-- Part C: Pairwise A vs B Side-by-Side Visual & 3D Diff -->
+      <div class="card">
+        <h3>3. Pairwise A vs. B Side-by-Side Flow &amp; Noise Diff</h3>
         <div class="compare-controls">
           <label class="field">
             <span>Baseline Run (A)</span>

@@ -146,6 +146,48 @@ def api_delete_setup(setup_id: str) -> dict[str, Any]:
     return {"deleted": True, "id": setup_id}
 
 
+class BatchQueueRequest(BaseModel):
+    setup_ids: list[str]
+    preset: str = "quick_aero"
+    speed_mph: float = Field(default=70.0, ge=10.0, le=160.0)
+    yaw_deg: float = Field(default=0.0, ge=-20.0, le=20.0)
+    n_cores: int = Field(default=DEFAULT_CORES, ge=1, le=MAX_CORES)
+    tag_prefix: str = ""
+
+
+@app.post("/api/runs/batch")
+def api_queue_batch(req: BatchQueueRequest) -> dict[str, Any]:
+    """Queue multiple Saved Setups back-to-back for unattended multi-setup CFD & acoustics runs."""
+    if req.preset not in PRESETS:
+        raise HTTPException(status_code=400, detail=f"Unknown preset '{req.preset}'")
+    if not req.setup_ids:
+        raise HTTPException(status_code=400, detail="Select at least one setup to queue.")
+
+    setups = {s["id"]: s for s in (get_setting("saved_setups", []) or [])}
+    queued = []
+    prefix = f"{req.tag_prefix.strip()} — " if req.tag_prefix.strip() else ""
+    for sid in req.setup_ids:
+        s = setups.get(sid)
+        if not s:
+            continue
+        valid_pids = [pid for pid in s.get("part_ids", []) if get_part(pid) is not None]
+        if not valid_pids:
+            continue
+        run_name = f"{prefix}{s['name']} ({req.speed_mph:g} mph)"
+        run_req = CreateRunRequest(
+            name=run_name,
+            description=s.get("description", ""),
+            preset=req.preset,
+            part_ids=valid_pids,
+            part_offsets=s.get("part_offsets", {}),
+            speed_mph=req.speed_mph,
+            yaw_deg=req.yaw_deg,
+            n_cores=req.n_cores,
+        )
+        queued.append(api_create_run(run_req))
+    return {"queued_count": len(queued), "runs": queued}
+
+
 @app.get("/api/system/status")
 def system_status() -> dict[str, Any]:
     vm = psutil.virtual_memory()

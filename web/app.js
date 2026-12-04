@@ -559,18 +559,26 @@ async function loadSystem() {
   el('pill-hw').textContent = `CPU ${sys.cpu_percent}% (${sys.cpu_count}c) · RAM ${sys.ram_used_gb}/${sys.ram_total_gb} GB`;
   el('pill-disk').textContent = `/srv/cfd Free: ${sys.disk_free_gb} GB`;
 
-  // Populate presets once
-  const sel = el('run-preset');
-  if (!sel.options.length && sys.presets) {
-    for (const [key, p] of Object.entries(sys.presets)) {
-      const opt = document.createElement('option');
-      opt.value = key;
-      opt.textContent = p.label;
-      sel.appendChild(opt);
+  // Populate presets once (Wind Tunnel Runner + Batch Launcher)
+  for (const selId of ['run-preset', 'batch-preset']) {
+    const sel = el(selId);
+    if (sel && !sel.options.length && sys.presets) {
+      for (const [key, p] of Object.entries(sys.presets)) {
+        const opt = document.createElement('option');
+        opt.value = key;
+        opt.textContent = p.label;
+        sel.appendChild(opt);
+      }
     }
+  }
+  if (el('run-preset')) {
     updatePresetDescription();
     el('run-cores').max = sys.max_cores;
     el('run-cores').value = sys.default_cores;
+  }
+  if (el('batch-cores')) {
+    el('batch-cores').max = sys.max_cores;
+    el('batch-cores').value = Math.min(20, sys.max_cores);
   }
 }
 
@@ -716,6 +724,25 @@ async function loadSavedSetups() {
   }
   if (prev && state.savedSetups.some(s => s.id === prev)) sel.value = prev;
   updateSetupDescription();
+  renderBatchSetupsGrid();
+}
+
+function renderBatchSetupsGrid() {
+  const grid = el('batch-setups-grid');
+  if (!grid) return;
+  if (!state.savedSetups.length) {
+    grid.innerHTML = '<div class="empty-state">No saved setups yet.</div>';
+    return;
+  }
+  grid.innerHTML = state.savedSetups.map((s, idx) => `
+    <label class="batch-item">
+      <input type="checkbox" class="batch-setup-chk" value="${s.id}" ${idx < 8 ? 'checked' : ''} />
+      <div>
+        <div class="batch-item-title">${s.name}</div>
+        <div class="batch-item-desc">${s.description || ''}</div>
+      </div>
+    </label>
+  `).join('');
 }
 
 function updateSetupDescription() {
@@ -858,8 +885,9 @@ async function refreshLiveTelemetry() {
 // ---------- Results & Aeroacoustics Tab ----------
 function populateResultSelectors() {
   const completed = state.runs.filter(r => r.status === 'completed');
-  for (const selId of ['res-run-select', 'cmp-base', 'cmp-mod']) {
+  for (const selId of ['res-run-select', 'cmp-base', 'cmp-mod', 'multi-ref-run']) {
     const sel = el(selId);
+    if (!sel) continue;
     const prev = sel.value;
     sel.innerHTML = '';
     for (const r of completed) {
@@ -876,6 +904,192 @@ function populateResultSelectors() {
   }
   if (completed.length && el('res-content').classList.contains('hidden')) {
     loadRunDetails(completed[0].id);
+  }
+  renderMultiCompareControls(completed);
+}
+
+function renderMultiCompareControls(completed) {
+  const host = el('multi-runs-checks');
+  if (!host) return;
+  if (!completed.length) {
+    host.innerHTML = '<span class="hint">Completed runs will appear here for full multi-setup comparison plots.</span>';
+    return;
+  }
+  // Preserve unchecked selections if already rendered
+  const existing = new Map();
+  host.querySelectorAll('.multi-run-chk').forEach(c => existing.set(c.value, c.checked));
+  host.innerHTML = completed.map(r => {
+    const chk = existing.has(r.id) ? existing.get(r.id) : true;
+    return `
+      <label class="multi-run-chip">
+        <input type="checkbox" class="multi-run-chk" value="${r.id}" ${chk ? 'checked' : ''} />
+        <span>${r.name}</span>
+      </label>
+    `;
+  }).join('');
+  host.querySelectorAll('.multi-run-chk').forEach(c => c.addEventListener('change', renderMultiComparePlots));
+  renderMultiComparePlots();
+}
+
+function renderMultiComparePlots() {
+  const host = el('multi-runs-checks');
+  if (!host) return;
+  const checkedIds = new Set(Array.from(host.querySelectorAll('.multi-run-chk:checked')).map(c => c.value));
+  const runs = state.runs.filter(r => r.status === 'completed' && checkedIds.has(r.id) && r.metrics?.cd !== undefined);
+  const tableWrap = el('multi-table-wrap');
+  if (!runs.length) {
+    tableWrap.innerHTML = '<div class="empty-state">Check one or more completed runs above to plot multi-setup comparisons.</div>';
+    return;
+  }
+
+  const refId = el('multi-ref-run')?.value || runs[runs.length - 1].id;
+  const refRun = state.runs.find(r => r.id === refId) || runs[0];
+  const refM = refRun.metrics || {};
+  const refMpg = parseFloat(el('multi-ref-mpg')?.value || '21.0');
+  const refGal100 = 100.0 / refMpg;
+
+  // Sort by lowest total drag first!
+  const sorted = [...runs].sort((a, b) => (a.metrics.drag_n || 0) - (b.metrics.drag_n || 0));
+
+  const rows = sorted.map(r => {
+    const m = r.metrics;
+    const dDrag = m.drag_n - (refM.drag_n || m.drag_n);
+    const dPct = (refM.drag_n ? (100.0 * dDrag / refM.drag_n) : 0);
+    const dHp = m.aero_power_hp - (refM.aero_power_hp || m.aero_power_hp);
+    const dGal = (m.aero_gal_per_100mi || 0) - (refM.aero_gal_per_100mi || 0);
+    const estMpg = 100.0 / Math.max(0.5, refGal100 + dGal);
+    const dMpg = estMpg - refMpg;
+    const ac = m.acoustics || {};
+    const noiseNum = ac.available ? ac.max_oaspl_dba : ac.broadband_roof_peak_db;
+    const noiseLabel = ac.available ? `${ac.max_oaspl_dba} dBA` : (ac.broadband_roof_peak_db != null ? `${ac.broadband_roof_peak_db} dB (BB)` : '—');
+    const whistleTxt = ac.top_whistle ? `${ac.top_whistle.frequency_hz} Hz` : '—';
+    return { run: r, m, dDrag, dPct, dHp, estMpg, dMpg, noiseNum, noiseLabel, whistleTxt };
+  });
+
+  const fmtSign = (v, dec = 1) => `${v > 0 ? '+' : ''}${v.toFixed(dec)}`;
+  tableWrap.innerHTML = `
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Rank / Setup</th>
+          <th>Cd</th>
+          <th>CdA [m²]</th>
+          <th>Drag [N]</th>
+          <th>ΔDrag vs Ref</th>
+          <th>Power [HP]</th>
+          <th>Est. Hwy MPG</th>
+          <th>Wind Noise</th>
+          <th>Top Whistle</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows.map((x, idx) => `
+          <tr>
+            <td><strong>#${idx + 1} ${x.run.name}</strong>${x.run.id === refRun.id ? ' <span class="badge badge-cyan">REF</span>' : ''}</td>
+            <td>${x.m.cd.toFixed(4)}</td>
+            <td>${x.m.cda_m2.toFixed(3)}</td>
+            <td><strong>${x.m.drag_n.toFixed(1)}</strong></td>
+            <td class="${x.dDrag <= 0 ? 'kpi-good' : 'kpi-bad'}">${fmtSign(x.dDrag, 1)} N (${fmtSign(x.dPct, 1)}%)</td>
+            <td>${x.m.aero_power_hp.toFixed(1)} (${fmtSign(x.dHp, 1)})</td>
+            <td class="${x.dMpg >= 0 ? 'kpi-good' : 'kpi-bad'}"><strong>${x.estMpg.toFixed(2)}</strong> (${fmtSign(x.dMpg, 2)})</td>
+            <td>${x.noiseLabel}</td>
+            <td>${x.whistleTxt}</td>
+          </tr>
+        `).join('')}
+      </tbody>
+    </table>
+  `;
+
+  // 1. Multi-Setup Drag Force Bar Chart (sorted lowest -> highest)
+  Plotly.react('multi-drag-chart', [{
+    type: 'bar',
+    orientation: 'h',
+    y: rows.map(x => x.run.name).reverse(),
+    x: rows.map(x => x.m.drag_n).reverse(),
+    text: rows.map(x => `${x.m.drag_n.toFixed(0)} N · ${x.estMpg.toFixed(1)} MPG`).reverse(),
+    textposition: 'auto',
+    marker: {
+      color: rows.map(x => x.run.id === refRun.id ? '#38bdf8' : (x.dDrag <= 0 ? '#22c55e' : '#f59e0b')).reverse(),
+    },
+  }], {
+    title: { text: 'Total Aero Drag Across All Setups (Lower = Better)', font: { size: 12, color: '#e2e8f0' } },
+    paper_bgcolor: '#131926', plot_bgcolor: '#0d1117',
+    font: { color: '#cbd5e1', size: 11 },
+    margin: { l: 210, r: 20, t: 36, b: 40 },
+    xaxis: { title: 'Total Drag Force [N]', gridcolor: '#1e293b' },
+  }, { displayModeBar: false, responsive: true });
+
+  // 2. Drag vs Wind Noise Pareto Scatter Plot (bottom-left = lowest drag AND quietest!)
+  const noiseRows = rows.filter(x => x.noiseNum != null);
+  if (noiseRows.length) {
+    Plotly.react('multi-pareto-chart', [{
+      type: 'scatter',
+      mode: 'markers+text',
+      x: noiseRows.map(x => x.m.drag_n),
+      y: noiseRows.map(x => x.noiseNum),
+      text: noiseRows.map((x, i) => `#${i + 1} ${x.run.name.slice(0, 26)}`),
+      textposition: 'top center',
+      marker: {
+        size: 13,
+        color: noiseRows.map(x => x.run.id === refRun.id ? '#38bdf8' : '#a78bfa'),
+        line: { color: '#f8fafc', width: 1.5 },
+      },
+    }], {
+      title: { text: 'Drag vs. Wind Noise Tradeoff (Bottom-Left = Best)', font: { size: 12, color: '#e2e8f0' } },
+      paper_bgcolor: '#131926', plot_bgcolor: '#0d1117',
+      font: { color: '#cbd5e1', size: 11 },
+      margin: { l: 60, r: 20, t: 36, b: 42 },
+      xaxis: { title: 'Total Drag Force [N]', gridcolor: '#1e293b' },
+      yaxis: { title: 'Wind Noise [dBA or Broadband dB]', gridcolor: '#1e293b' },
+    }, { displayModeBar: false, responsive: true });
+  } else {
+    el('multi-pareto-chart').innerHTML = '<div class="empty-state">Noise tradeoff chart populates once runs have acoustic data.</div>';
+  }
+
+  // 3. Stacked Per-Component Drag Breakdown across ALL selected setups
+  const partNames = Array.from(new Set(rows.flatMap(x => (x.m.part_breakdown || []).map(p => p.name))));
+  if (partNames.length) {
+    const stackTraces = partNames.map(pname => ({
+      type: 'bar',
+      name: pname,
+      x: rows.map(x => x.run.name),
+      y: rows.map(x => (x.m.part_breakdown || []).find(p => p.name === pname)?.drag_n || 0),
+    }));
+    Plotly.react('multi-parts-chart', stackTraces, {
+      title: { text: 'Per-Component Drag Breakdown Across Setups [N]', font: { size: 12, color: '#e2e8f0' } },
+      barmode: 'stack',
+      paper_bgcolor: '#131926', plot_bgcolor: '#0d1117',
+      font: { color: '#cbd5e1', size: 10.5 },
+      margin: { l: 55, r: 15, t: 36, b: 85 },
+      yaxis: { title: 'Drag [N]', gridcolor: '#1e293b' },
+      legend: { orientation: 'h', y: -0.35 },
+    }, { displayModeBar: false, responsive: true });
+  }
+
+  // 4. Multi-Run Acoustic FFT Overlay (for all selected Whistle Hunter transient runs)
+  const acRuns = rows.filter(x => x.m.acoustics?.available && x.m.acoustics.probes?.length);
+  if (acRuns.length) {
+    const fftTraces = acRuns.map(x => {
+      // Pick roof_mid_rack if available, else loudest probe
+      const pr = x.m.acoustics.probes.find(p => p.name === 'roof_mid_rack') || x.m.acoustics.probes[0];
+      return {
+        x: pr.freqs_hz,
+        y: pr.spl_dba,
+        name: `${x.run.name} (${pr.oaspl_dba} dBA)`,
+        mode: 'lines',
+      };
+    });
+    Plotly.react('multi-acoustics-chart', fftTraces, {
+      title: { text: 'Multi-Setup Wind Noise Spectrum Overlay (Rack Zone)', font: { size: 12, color: '#e2e8f0' } },
+      paper_bgcolor: '#131926', plot_bgcolor: '#0d1117',
+      font: { color: '#cbd5e1', size: 11 },
+      margin: { l: 55, r: 15, t: 36, b: 42 },
+      xaxis: { title: 'Frequency [Hz]', type: 'log', gridcolor: '#1e293b' },
+      yaxis: { title: 'SPL [dBA]', gridcolor: '#1e293b' },
+      legend: { orientation: 'h', y: -0.28 },
+    }, { displayModeBar: false, responsive: true });
+  } else {
+    el('multi-acoustics-chart').innerHTML = '<div class="empty-state">Run 2+ Whistle Hunter presets in a batch to overlay their multi-setup FFT noise spectra here.</div>';
   }
 }
 
@@ -1433,6 +1647,49 @@ function bindEvents() {
   el('btn-refresh-runs').addEventListener('click', () => { loadRuns(); refreshLiveTelemetry(); });
   el('res-run-select').addEventListener('change', (e) => loadRunDetails(e.target.value));
   el('btn-run-compare').addEventListener('click', runCompare);
+
+  // Batch Experiment Queue & Multi-Compare controls
+  el('btn-batch-all')?.addEventListener('click', () => {
+    document.querySelectorAll('.batch-setup-chk').forEach(c => { c.checked = true; });
+  });
+  el('btn-batch-none')?.addEventListener('click', () => {
+    document.querySelectorAll('.batch-setup-chk').forEach(c => { c.checked = false; });
+  });
+  el('btn-launch-batch')?.addEventListener('click', async () => {
+    const setupIds = Array.from(document.querySelectorAll('.batch-setup-chk:checked')).map(c => c.value);
+    const msg = el('batch-msg');
+    msg.className = 'status-msg';
+    if (!setupIds.length) {
+      msg.className = 'status-msg err';
+      msg.textContent = 'Check at least one setup above to queue.';
+      return;
+    }
+    el('btn-launch-batch').disabled = true;
+    msg.textContent = `Queuing ${setupIds.length} setups...`;
+    try {
+      const res = await api('/api/runs/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          setup_ids: setupIds,
+          preset: el('batch-preset').value,
+          speed_mph: parseFloat(el('batch-speed').value),
+          yaw_deg: parseFloat(el('batch-yaw').value),
+          n_cores: parseInt(el('batch-cores').value, 10),
+        }),
+      });
+      msg.textContent = `Queued ${res.queued_count} runs! Switch to Wind Tunnel Runner to watch live progress, or let .5.10 run unattended.`;
+      await loadRuns();
+    } catch (err) {
+      msg.className = 'status-msg err';
+      msg.textContent = err.message;
+    } finally {
+      el('btn-launch-batch').disabled = false;
+    }
+  });
+  el('btn-multi-refresh')?.addEventListener('click', renderMultiComparePlots);
+  el('multi-ref-run')?.addEventListener('change', renderMultiComparePlots);
+  el('multi-ref-mpg')?.addEventListener('change', renderMultiComparePlots);
 
   // Lightbox controls (click picture or backdrop to shrink back down!)
   el('img-lightbox').addEventListener('click', (e) => {

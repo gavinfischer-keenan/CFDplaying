@@ -106,8 +106,14 @@ def _roof_ditch_z(x: float) -> float:
 # ---------------------------------------------------------------------------
 # 1 & 2. No-Lo Designs Cleaver Roof Rack (Stock Open T-Slots vs Sealed)
 # ---------------------------------------------------------------------------
-def build_nolo_cleaver_rack(sealed: bool = False) -> trimesh.Trimesh:
-    """No-Lo Designs Cleaver Roof Rack (51.75" W x 56" L, 6/7 dual-channel 1"x2" T-slot bars, angled fairing)."""
+def build_nolo_cleaver_rack(sealed: bool = False, seal_fairing: bool | None = None) -> trimesh.Trimesh:
+    """No-Lo Designs Cleaver Roof Rack (51.75" W x 56" L, 6/7 dual-channel 1"x2" T-slot bars, angled fairing).
+    - sealed=False: stock open T-slots & stock fairing gap
+    - sealed=True, seal_fairing=False: ONLY top crossbar T-slots filled flush ("seal rungs on top")
+    - sealed=True, seal_fairing=True: T-slots filled + bottom fairing skirt + front-bar bridge
+    """
+    if seal_fairing is None:
+        seal_fairing = sealed
     parts: list[trimesh.Trimesh] = []
 
     half_w = 0.5 * (51.75 * IN)  # 0.6572 m
@@ -170,7 +176,7 @@ def build_nolo_cleaver_rack(sealed: bool = False) -> trimesh.Trimesh:
                 parts.append(_box(xc + rib_x0, xc + rib_x1, y_inner_l, y_inner_r, z_bar_bot, zc - (hh - slot_d)))
 
     # Angled solid front wind fairing (sloping from windshield header up to x_fairing_top)
-    z_f_bot = _roof_ditch_z(x_fairing_bot) + (0.003 if sealed else 0.016)
+    z_f_bot = _roof_ditch_z(x_fairing_bot) + (0.003 if seal_fairing else 0.016)
     z_f_top = z_top + 0.008
     fairing_t = 0.006
     fairing_poly = [
@@ -181,7 +187,7 @@ def build_nolo_cleaver_rack(sealed: bool = False) -> trimesh.Trimesh:
     ]
     parts.append(_extrude_polygon_y(fairing_poly, y_inner_l, y_inner_r))
 
-    if sealed:
+    if seal_fairing:
         # Add bottom rubber fairing skirt closing the fairing-to-roof gap + bridge plate over the fairing-to-bar slot
         parts.append(_box(x_fairing_bot, x_fairing_bot + 0.025, y_inner_l, y_inner_r, _roof_ditch_z(x_fairing_bot) - 0.005, z_f_bot + 0.005))
         x_bar6_rear = x_rear - 49.5 * IN + 0.5 * bar_w
@@ -615,8 +621,9 @@ def generate_all(out_dir: Path, base_transform: dict[str, Any] | None = None) ->
         inv_M = np.linalg.inv(M)
 
     catalog = [
-        ("nolo_cleaver_rack_stock", "No-Lo Cleaver Roof Rack (Open T-Slots)", "roof_rack", build_nolo_cleaver_rack(sealed=False)),
-        ("nolo_cleaver_rack_sealed", "No-Lo Cleaver Roof Rack (Sealed Slots & Fairing)", "sealing", build_nolo_cleaver_rack(sealed=True)),
+        ("nolo_cleaver_rack_stock", "No-Lo Cleaver Roof Rack (Open T-Slots)", "roof_rack", build_nolo_cleaver_rack(sealed=False, seal_fairing=False)),
+        ("nolo_cleaver_rungs_sealed", "No-Lo Cleaver Roof Rack (Top Rungs T-Slots Sealed Only)", "sealing", build_nolo_cleaver_rack(sealed=True, seal_fairing=False)),
+        ("nolo_cleaver_rack_sealed", "No-Lo Cleaver Roof Rack (Top Rungs + Fairing Sealed)", "sealing", build_nolo_cleaver_rack(sealed=True, seal_fairing=True)),
         ("yakima_grandtour_lo", "Yakima GrandTour Lo Cargo Box (91x37x10)", "top_box", build_yakima_grandtour_lo()),
         ("vantech_bed_rack_open", "Vantech 19in Bed Rack (Open Holes & Ends)", "roof_rack", build_vantech_bed_rack(sealed=False)),
         ("vantech_bed_rack_sealed", "Vantech 19in Bed Rack (Sealed Holes & Ends)", "sealing", build_vantech_bed_rack(sealed=True)),
