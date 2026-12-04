@@ -202,13 +202,15 @@ def build_openfoam_case(
     mod_meshes: list[trimesh.Trimesh] = []
     part_entries: list[dict[str, Any]] = []
 
+    part_offsets = run_config.get("part_offsets") or {}
     for part in parts:
         raw_mesh = trimesh.load(part["stl_path"], force="mesh")
         if isinstance(raw_mesh, trimesh.Scene):
             raw_mesh = trimesh.util.concatenate(
                 [g for g in raw_mesh.geometry.values() if isinstance(g, trimesh.Trimesh)]
             )
-        tmesh = apply_canonical_transform(raw_mesh, base_transform, extra_yaw_deg=yaw_deg)
+        p_off = part_offsets.get(part["id"])
+        tmesh = apply_canonical_transform(raw_mesh, base_transform, extra_yaw_deg=yaw_deg, part_offset=p_off)
         slug = part["slug"]
         out_stl = tri_dir / f"{slug}.stl"
         export_ascii_stl_named(tmesh, slug, out_stl)

@@ -7,6 +7,9 @@ const state = {
   system: null,
   parts: [],
   selectedPartIds: new Set(),
+  partOffsets: {},       // { part_id: { dx_in, dy_in, dz_in, dyaw_deg } }
+  openOffsetIds: new Set(),
+  savedSetups: [],
   baseTransform: null,
   runs: [],
   activeLogRunId: null,
@@ -16,6 +19,24 @@ const state = {
   lightboxItems: [],
   lightboxIndex: 0,
 };
+
+function getPartOffset(partId) {
+  return state.partOffsets[partId] || { dx_in: 0, dy_in: 0, dz_in: 0, dyaw_deg: 0 };
+}
+
+function hasNonZeroOffset(off) {
+  if (!off) return false;
+  return ['dx_in', 'dy_in', 'dz_in', 'dyaw_deg'].some(k => Math.abs(parseFloat(off[k] || 0)) > 1e-4);
+}
+
+function activeOffsetsPayload() {
+  const out = {};
+  for (const pid of state.selectedPartIds) {
+    const off = state.partOffsets[pid];
+    if (hasNonZeroOffset(off)) out[pid] = off;
+  }
+  return out;
+}
 
 // ---------- Image Lightbox (Click to Blow Up / Click to Shrink) ----------
 function openLightbox(items, startIdx = 0) {
@@ -462,8 +483,17 @@ async function refreshViewport() {
   let modIdx = 0;
   for (const part of activeParts) {
     const color = part.role === 'base' ? 0x64748b : MOD_COLORS[modIdx++ % MOD_COLORS.length];
+    const off = getPartOffset(part.id);
+    const qs = new URLSearchParams({
+      transformed: 'true',
+      dx_in: String(off.dx_in || 0),
+      dy_in: String(off.dy_in || 0),
+      dz_in: String(off.dz_in || 0),
+      dyaw_deg: String(off.dyaw_deg || 0),
+      t: String(Date.now()),
+    });
     try {
-      const geom = await stlLoader.loadAsync(`/api/parts/${part.id}/stl?transformed=true&t=${Date.now()}`);
+      const geom = await stlLoader.loadAsync(`/api/parts/${part.id}/stl?${qs.toString()}`);
       geom.computeVertexNormals();
       const mat = new THREE.MeshStandardMaterial({
         color,
@@ -483,7 +513,11 @@ async function refreshViewport() {
     const info = await api('/api/probes/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ part_ids: Array.from(state.selectedPartIds), yaw_deg: 0 }),
+      body: JSON.stringify({
+        part_ids: Array.from(state.selectedPartIds),
+        part_offsets: activeOffsetsPayload(),
+        yaw_deg: 0,
+      }),
     });
     state.probes = info.probes || [];
     if (info.extents_m) {
@@ -575,23 +609,44 @@ function renderPartsList() {
     const checked = state.selectedPartIds.has(p.id) ? 'checked' : '';
     const wt = p.stats.is_watertight ? 'Watertight' : 'Open surface (OK for snappyHexMesh)';
     const ext = p.transformed_extents_m || [0, 0, 0];
+    const off = getPartOffset(p.id);
+    const moved = hasNonZeroOffset(off);
+    const drawerOpen = state.openOffsetIds.has(p.id);
+    const moveSummary = moved
+      ? `Moved: ΔX ${off.dx_in || 0}" · ΔY ${off.dy_in || 0}" · ΔZ ${off.dz_in || 0}" · Yaw ${off.dyaw_deg || 0}°`
+      : '';
+
     const div = document.createElement('div');
     div.className = 'part-item';
     div.innerHTML = `
-      <div class="part-left">
-        <input type="checkbox" class="part-chk" data-id="${p.id}" ${checked} />
-        <div>
-          <div class="part-title">
-            <span>${p.name}</span>
-            <span class="badge ${p.role === 'base' ? 'badge-base' : 'badge-mod'}">${p.role}</span>
-            <span class="badge">${p.category}</span>
-          </div>
-          <div class="part-meta">
-            ${(p.stats.triangles / 1000).toFixed(1)}k tris · ${ext[0]}×${ext[1]}×${ext[2]} m · ${wt}
+      <div class="part-item-top">
+        <div class="part-left">
+          <input type="checkbox" class="part-chk" data-id="${p.id}" ${checked} />
+          <div>
+            <div class="part-title">
+              <span>${p.name}</span>
+              <span class="badge ${p.role === 'base' ? 'badge-base' : 'badge-mod'}">${p.role}</span>
+              ${moved ? '<span class="badge badge-cyan">Offset</span>' : ''}
+            </div>
+            <div class="part-meta">
+              ${(p.stats.triangles / 1000).toFixed(1)}k tris · ${ext[0]}×${ext[1]}×${ext[2]} m · ${moveSummary || wt}
+            </div>
           </div>
         </div>
+        <div class="part-actions">
+          ${p.role === 'mod' ? `<button type="button" class="btn-xs btn-toggle-move" data-id="${p.id}">Move</button>` : ''}
+          <button type="button" class="btn-danger btn-del-part" data-id="${p.id}">Del</button>
+        </div>
       </div>
-      <button class="btn-danger btn-del-part" data-id="${p.id}">Del</button>
+      ${p.role === 'mod' && drawerOpen ? `
+        <div class="part-offset-drawer" data-id="${p.id}">
+          <label>Fore/Aft [in]<input type="number" step="0.5" class="off-in" data-field="dx_in" value="${off.dx_in || 0}" title="- Forward, + Backward" /></label>
+          <label>Drv/Pass [in]<input type="number" step="0.5" class="off-in" data-field="dy_in" value="${off.dy_in || 0}" title="- Driver, + Passenger" /></label>
+          <label>Up/Dn [in]<input type="number" step="0.5" class="off-in" data-field="dz_in" value="${off.dz_in || 0}" /></label>
+          <label>Yaw [°]<input type="number" step="0.5" class="off-in" data-field="dyaw_deg" value="${off.dyaw_deg || 0}" /></label>
+          <button type="button" class="btn-xs btn-reset-off" data-id="${p.id}">0</button>
+        </div>
+      ` : ''}
     `;
     host.appendChild(div);
   }
@@ -605,14 +660,84 @@ function renderPartsList() {
     });
   });
 
+  host.querySelectorAll('.btn-toggle-move').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.id;
+      if (state.openOffsetIds.has(id)) state.openOffsetIds.delete(id);
+      else state.openOffsetIds.add(id);
+      renderPartsList();
+    });
+  });
+
+  host.querySelectorAll('.part-offset-drawer').forEach(drawer => {
+    const pid = drawer.dataset.id;
+    drawer.querySelectorAll('.off-in').forEach(inp => {
+      inp.addEventListener('change', () => {
+        const cur = { ...getPartOffset(pid) };
+        cur[inp.dataset.field] = parseFloat(inp.value || '0') || 0;
+        state.partOffsets[pid] = cur;
+        renderPartsList();
+        refreshViewport();
+      });
+    });
+    drawer.querySelector('.btn-reset-off')?.addEventListener('click', () => {
+      delete state.partOffsets[pid];
+      renderPartsList();
+      refreshViewport();
+    });
+  });
+
   host.querySelectorAll('.btn-del-part').forEach(btn => {
     btn.addEventListener('click', async () => {
       if (!confirm('Delete this part from the library?')) return;
       await api(`/api/parts/${btn.dataset.id}`, { method: 'DELETE' });
       state.selectedPartIds.delete(btn.dataset.id);
+      delete state.partOffsets[btn.dataset.id];
       await loadParts(false);
     });
   });
+}
+
+async function loadSavedSetups() {
+  state.savedSetups = await api('/api/setups');
+  const sel = el('setup-select');
+  const prev = sel.value;
+  sel.innerHTML = '';
+  if (!state.savedSetups.length) {
+    sel.innerHTML = '<option value="">No saved setups yet</option>';
+    el('setup-desc').textContent = '';
+    return;
+  }
+  for (const s of state.savedSetups) {
+    const opt = document.createElement('option');
+    opt.value = s.id;
+    opt.textContent = s.name;
+    sel.appendChild(opt);
+  }
+  if (prev && state.savedSetups.some(s => s.id === prev)) sel.value = prev;
+  updateSetupDescription();
+}
+
+function updateSetupDescription() {
+  const id = el('setup-select').value;
+  const s = state.savedSetups.find(x => x.id === id);
+  el('setup-desc').textContent = s?.description || '';
+}
+
+async function applySavedSetup(setupId) {
+  const s = state.savedSetups.find(x => x.id === setupId);
+  if (!s) return;
+  const validIds = new Set(state.parts.map(p => p.id));
+  state.selectedPartIds = new Set((s.part_ids || []).filter(id => validIds.has(id)));
+  state.partOffsets = JSON.parse(JSON.stringify(s.part_offsets || {}));
+  // Auto-open Move drawers on any parts that have a non-zero offset so it's obvious what shifted!
+  state.openOffsetIds = new Set(Object.keys(state.partOffsets).filter(id => hasNonZeroOffset(state.partOffsets[id])));
+  renderPartsList();
+  await refreshViewport();
+  // Also pre-fill Run Name in Wind Tunnel Runner for fast A/B launching
+  if (el('run-name') && !el('run-name').value) {
+    el('run-name').placeholder = `${s.name} (70 mph)`;
+  }
 }
 
 function updateRunPartsChips() {
@@ -623,7 +748,13 @@ function updateRunPartsChips() {
     return;
   }
   box.innerHTML = active
-    .map(p => `<span class="badge ${p.role === 'base' ? 'badge-base' : 'badge-mod'}">${p.name}</span>`)
+    .map(p => {
+      const off = state.partOffsets[p.id];
+      const tag = hasNonZeroOffset(off)
+        ? ` [${off.dx_in ? `ΔX ${off.dx_in}" ` : ''}${off.dy_in ? `ΔY ${off.dy_in}" ` : ''}${off.dyaw_deg ? `Yaw ${off.dyaw_deg}°` : ''}]`.trim()
+        : '';
+      return `<span class="badge ${p.role === 'base' ? 'badge-base' : 'badge-mod'}">${p.name}${tag}</span>`;
+    })
     .join('');
 }
 
@@ -1229,6 +1360,34 @@ function bindEvents() {
   el('btn-cam-top').addEventListener('click', () => setCameraView('top'));
   el('btn-cam-front').addEventListener('click', () => setCameraView('front'));
 
+  // Saved Setups controls
+  el('setup-select').addEventListener('change', updateSetupDescription);
+  el('btn-load-setup').addEventListener('click', () => applySavedSetup(el('setup-select').value));
+  el('btn-del-setup').addEventListener('click', async () => {
+    const id = el('setup-select').value;
+    if (!id || !confirm('Delete this saved setup?')) return;
+    await api(`/api/setups/${id}`, { method: 'DELETE' });
+    await loadSavedSetups();
+  });
+  el('btn-save-setup').addEventListener('click', async () => {
+    const name = el('setup-new-name').value.trim();
+    if (!name) return;
+    const saved = await api('/api/setups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        description: `${state.selectedPartIds.size} active parts`,
+        part_ids: Array.from(state.selectedPartIds),
+        part_offsets: activeOffsetsPayload(),
+      }),
+    });
+    el('setup-new-name').value = '';
+    await loadSavedSetups();
+    el('setup-select').value = saved.id;
+    updateSetupDescription();
+  });
+
   // Runner form
   el('run-preset').addEventListener('change', updatePresetDescription);
   el('run-form').addEventListener('submit', async (e) => {
@@ -1245,6 +1404,7 @@ function bindEvents() {
       description: el('run-desc').value,
       preset: el('run-preset').value,
       part_ids: Array.from(state.selectedPartIds),
+      part_offsets: activeOffsetsPayload(),
       speed_mph: parseFloat(el('run-speed').value),
       yaw_deg: parseFloat(el('run-yaw').value),
       n_cores: parseInt(el('run-cores').value, 10),
@@ -1326,7 +1486,15 @@ async function boot() {
   bindEvents();
   await loadSystem();
   await loadTransform();
-  await loadParts(true);
+  await loadParts(false);
+  await loadSavedSetups();
+  if (state.savedSetups.length) {
+    await applySavedSetup(state.savedSetups[0].id);
+  } else {
+    state.parts.forEach(p => state.selectedPartIds.add(p.id));
+    renderPartsList();
+    await refreshViewport();
+  }
   await loadRuns();
   refreshLiveTelemetry();
 

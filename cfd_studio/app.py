@@ -91,6 +91,7 @@ class CreateRunRequest(BaseModel):
     description: str = ""
     preset: str = "quick_aero"
     part_ids: list[str]
+    part_offsets: dict[str, dict[str, float]] = Field(default_factory=dict)
     speed_mph: float = Field(default=70.0, ge=10.0, le=160.0)
     yaw_deg: float = Field(default=0.0, ge=-20.0, le=20.0)
     n_cores: int = Field(default=DEFAULT_CORES, ge=1, le=MAX_CORES)
@@ -102,7 +103,47 @@ class CreateRunRequest(BaseModel):
 
 class ProbePreviewRequest(BaseModel):
     part_ids: list[str]
+    part_offsets: dict[str, dict[str, float]] = Field(default_factory=dict)
     yaw_deg: float = 0.0
+
+
+class SavedSetupPayload(BaseModel):
+    name: str
+    description: str = ""
+    part_ids: list[str]
+    part_offsets: dict[str, dict[str, float]] = Field(default_factory=dict)
+
+
+@app.get("/api/setups")
+def api_list_setups() -> list[dict[str, Any]]:
+    return get_setting("saved_setups", []) or []
+
+
+@app.post("/api/setups")
+def api_save_setup(payload: SavedSetupPayload) -> dict[str, Any]:
+    setups = get_setting("saved_setups", []) or []
+    setup_id = uuid.uuid4().hex[:8]
+    entry = {
+        "id": setup_id,
+        "name": payload.name.strip(),
+        "description": payload.description.strip(),
+        "part_ids": payload.part_ids,
+        "part_offsets": payload.part_offsets,
+        "created_at": utc_now(),
+    }
+    setups.append(entry)
+    set_setting("saved_setups", setups)
+    return entry
+
+
+@app.delete("/api/setups/{setup_id}")
+def api_delete_setup(setup_id: str) -> dict[str, Any]:
+    setups = get_setting("saved_setups", []) or []
+    new_setups = [s for s in setups if s.get("id") != setup_id]
+    if len(new_setups) == len(setups):
+        raise HTTPException(status_code=404, detail="Saved setup not found")
+    set_setting("saved_setups", new_setups)
+    return {"deleted": True, "id": setup_id}
 
 
 @app.get("/api/system/status")
@@ -302,6 +343,10 @@ def api_get_part_stl(
     part_id: str,
     transformed: bool = Query(True),
     yaw_deg: float = Query(0.0),
+    dx_in: float = Query(0.0),
+    dy_in: float = Query(0.0),
+    dz_in: float = Query(0.0),
+    dyaw_deg: float = Query(0.0),
 ) -> Response:
     part = get_part(part_id)
     if not part:
@@ -315,7 +360,8 @@ def api_get_part_stl(
     # Serve full-fidelity transformed STL (GZipMiddleware compresses it fast over LAN with zero geometry artifacts)
     mesh = trimesh.load(str(stl_path), force="mesh")
     tf = get_setting("base_transform")
-    tmesh = apply_canonical_transform(mesh, tf, extra_yaw_deg=yaw_deg)
+    p_off = {"dx_in": dx_in, "dy_in": dy_in, "dz_in": dz_in, "dyaw_deg": dyaw_deg}
+    tmesh = apply_canonical_transform(mesh, tf, extra_yaw_deg=yaw_deg, part_offset=p_off)
     data = tmesh.export(file_type="stl")
     return Response(content=data, media_type="application/octet-stream")
 
@@ -341,7 +387,7 @@ def api_preview_probes(req: ProbePreviewRequest) -> dict[str, Any]:
         if not p:
             continue
         m = trimesh.load(p["stl_path"], force="mesh")
-        tm = apply_canonical_transform(m, tf, extra_yaw_deg=req.yaw_deg)
+        tm = apply_canonical_transform(m, tf, extra_yaw_deg=req.yaw_deg, part_offset=req.part_offsets.get(pid))
         all_meshes.append(tm)
         if p["role"] == "mod":
             mod_meshes.append(tm)
@@ -390,6 +436,7 @@ def api_create_run(req: CreateRunRequest) -> dict[str, Any]:
         "speed_mph": req.speed_mph,
         "yaw_deg": req.yaw_deg,
         "n_cores": min(req.n_cores, MAX_CORES),
+        "part_offsets": req.part_offsets,
     }
     if req.rans_iters is not None:
         cfg["rans_iters"] = int(req.rans_iters)

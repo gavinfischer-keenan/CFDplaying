@@ -98,11 +98,29 @@
             </form>
           </div>
 
+          <!-- Saved Setups / Alternate Positions Card -->
+          <div class="card">
+            <div class="card-header">
+              <h3>Saved Setups &amp; Alternate Positions</h3>
+              <span class="hint">1-click A/B presets</span>
+            </div>
+            <div class="setup-row">
+              <select id="setup-select"></select>
+              <button type="button" class="btn-secondary" id="btn-load-setup">Load</button>
+              <button type="button" class="btn-danger" id="btn-del-setup" title="Delete selected setup">×</button>
+            </div>
+            <div id="setup-desc" class="tiny-help" style="margin-bottom:8px;"></div>
+            <div class="setup-row">
+              <input type="text" id="setup-new-name" placeholder="Save current parts & positions as..." />
+              <button type="button" class="btn-primary" id="btn-save-setup">Save</button>
+            </div>
+          </div>
+
           <!-- Parts Library Card -->
           <div class="card">
             <div class="card-header">
               <h3>Truck &amp; Mod Library</h3>
-              <span class="hint">Check parts to preview &amp; assemble</span>
+              <span class="hint">Check parts · click Move to nudge</span>
             </div>
             <div id="parts-list" class="parts-list">
               <div class="empty-state">No parts uploaded yet. Upload your Base Truck STL/OBJ/3DM above.</div>

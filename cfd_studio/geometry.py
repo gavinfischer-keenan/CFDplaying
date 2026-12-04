@@ -213,11 +213,43 @@ def compute_canonical_offset_for_base(mesh: trimesh.Trimesh, transform: dict[str
     return [round(dx, 6), round(dy, 6), round(dz, 6)]
 
 
-def apply_canonical_transform(mesh: trimesh.Trimesh, transform: dict[str, Any], extra_yaw_deg: float = 0.0) -> trimesh.Trimesh:
-    """Apply canonical Base Transform (plus optional crosswind yaw around truck center) to a mesh."""
+def apply_part_offset(mesh: trimesh.Trimesh, offset: dict[str, Any] | None) -> trimesh.Trimesh:
+    """Apply an optional per-part A/B nudge in wind-tunnel coordinates (dx_in, dy_in, dz_in, dyaw_deg).
+    Rotation is applied around the part's own bounding-box centroid so angling a water tank or box stays in place.
+    Convention: -dx_in moves FORWARD toward nose (-X), +dx_in moves BACKWARD toward tailgate (+X);
+                -dy_in moves DRIVER side (-Y), +dy_in moves PASSENGER side (+Y);
+                +dz_in moves UP (+Z).
+    """
+    if not offset:
+        return mesh
+    dx = float(offset.get("dx_in", 0.0)) * 0.0254
+    dy = float(offset.get("dy_in", 0.0)) * 0.0254
+    dz = float(offset.get("dz_in", 0.0)) * 0.0254
+    dyaw = float(offset.get("dyaw_deg", 0.0))
+    if abs(dx) < 1e-6 and abs(dy) < 1e-6 and abs(dz) < 1e-6 and abs(dyaw) < 1e-4:
+        return mesh
+    m = mesh.copy()
+    if abs(dyaw) > 1e-4:
+        c = m.bounds.mean(axis=0)
+        R = trimesh.transformations.rotation_matrix(math.radians(dyaw), [0, 0, 1], point=[c[0], c[1], c[2]])
+        m.apply_transform(R)
+    if abs(dx) >= 1e-6 or abs(dy) >= 1e-6 or abs(dz) >= 1e-6:
+        m.apply_translation([dx, dy, dz])
+    return m
+
+
+def apply_canonical_transform(
+    mesh: trimesh.Trimesh,
+    transform: dict[str, Any],
+    extra_yaw_deg: float = 0.0,
+    part_offset: dict[str, Any] | None = None,
+) -> trimesh.Trimesh:
+    """Apply canonical Base Transform, optional per-part A/B offset, and optional crosswind yaw."""
     m = mesh.copy()
     M = build_transform_matrix(transform)
     m.apply_transform(M)
+    if part_offset:
+        m = apply_part_offset(m, part_offset)
     if abs(extra_yaw_deg) > 1e-4:
         # Rotate around center of base truck in XY
         c = m.bounds.mean(axis=0)
