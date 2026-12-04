@@ -603,3 +603,45 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 .cmp-renders-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 
 .empty-state { color: var(--muted); text-align: center; padding: 24px 12px; font-size: 13px; }
+
+.run-row.running {
+  border-color: rgba(56, 189, 248, 0.7);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.res-history-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+  max-height: 185px;
+  overflow-y: auto;
+}
+.res-hist-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s;
+}
+.res-hist-card:hover { border-color: var(--accent); }
+.res-hist-card.active {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.12);
+}
+.res-hist-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12.5px;
+  color: #f1f5f9;
+}
+.res-hist-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}

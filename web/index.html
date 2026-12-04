@@ -266,8 +266,14 @@
         <div class="runner-right">
           <div class="card">
             <div class="card-header">
-              <h3>Run Queue &amp; History</h3>
-              <button class="btn-xs" id="btn-refresh-runs">Refresh</button>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <h3>Active Run Queue &amp; Progress</h3>
+                <span id="queue-summary-badge" class="badge">Idle</span>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <button type="button" class="btn-xs" id="btn-goto-results">Completed Runs (0) →</button>
+                <button type="button" class="btn-xs" id="btn-refresh-runs">Refresh</button>
+              </div>
             </div>
             <div id="runs-table-wrap" class="runs-list"></div>
           </div>
@@ -287,13 +293,17 @@
     <!-- TAB 3: RESULTS & AEROACOUSTICS -->
     <section class="tab-panel" id="tab-results">
       <div class="results-toolbar card">
-        <div class="row-select">
-          <label class="field inline-field">
-            <span>Inspect Run:</span>
-            <select id="res-run-select"></select>
-          </label>
-          <div id="res-meta-badges" class="meta-badges"></div>
+        <div class="card-header" style="margin-bottom:8px;">
+          <h3>Completed Runs <span id="res-history-count" class="badge" style="margin-left:6px;">0</span></h3>
+          <div class="row-select">
+            <label class="field inline-field">
+              <span>Inspect Run:</span>
+              <select id="res-run-select"></select>
+            </label>
+            <div id="res-meta-badges" class="meta-badges"></div>
+          </div>
         </div>
+        <div id="res-history-grid" class="res-history-grid"></div>
       </div>
 
       <div id="res-empty" class="card empty-state">Complete a CFD run to inspect drag breakdown, flow visualizations, and wind-noise acoustics.</div>
@@ -388,7 +398,7 @@
             <span id="acoustics-summary-badge" class="badge"></span>
           </div>
           <div id="acoustics-whistles" class="whistle-strip"></div>
-          <div class="grid-2">
+          <div id="res-acoustics-plots" class="grid-2">
             <div id="res-acoustics-fft" class="plot-box-md"></div>
             <div id="res-acoustics-oct" class="plot-box-md"></div>
           </div>

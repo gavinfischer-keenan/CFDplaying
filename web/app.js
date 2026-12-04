@@ -911,29 +911,60 @@ async function loadRuns() {
 
 function renderRunsList() {
   const host = el('runs-table-wrap');
-  if (!state.runs.length) {
-    host.innerHTML = '<div class="empty-state">No CFD runs yet. Configure a case on the left and launch!</div>';
+  const activeStatuses = new Set(['meshing', 'solving', 'postprocessing']);
+  const running = state.runs.filter(r => activeStatuses.has(r.status));
+  // Queue executes oldest-first (FIFO), whereas /api/runs returns newest-first — reverse queued so Next Up is at top!
+  const queued = state.runs.filter(r => r.status === 'queued').slice().reverse();
+  const errored = state.runs.filter(r => r.status === 'failed' || r.status === 'cancelled');
+  const completedCount = state.runs.filter(r => r.status === 'completed').length;
+
+  const badge = el('queue-summary-badge');
+  if (badge) {
+    if (running.length || queued.length) {
+      badge.textContent = `${running.length} Running · ${queued.length} Queued`;
+      badge.className = 'badge badge-run';
+    } else {
+      badge.textContent = 'Idle';
+      badge.className = 'badge';
+    }
+  }
+  const goBtn = el('btn-goto-results');
+  if (goBtn) goBtn.textContent = `Completed Runs (${completedCount}) →`;
+
+  // Auto-follow the currently running job for live telemetry if nothing active is explicitly selected
+  const activeList = [...running, ...queued, ...errored];
+  if (running.length && (!state.activeLogRunId || !activeList.some(r => r.id === state.activeLogRunId))) {
+    state.activeLogRunId = running[0].id;
+  } else if (state.activeLogRunId && !activeList.some(r => r.id === state.activeLogRunId)) {
+    state.activeLogRunId = activeList[0]?.id || null;
+  }
+
+  if (!activeList.length) {
+    host.innerHTML = `<div class="empty-state">Queue is idle (${completedCount} completed run${completedCount === 1 ? '' : 's'} ready in <strong>3. Results &amp; Aeroacoustics</strong>).</div>`;
     return;
   }
+
   host.innerHTML = '';
-  for (const r of state.runs) {
-    const cdTxt = r.metrics?.cd ? `Cd ${r.metrics.cd.toFixed(3)} · ${r.metrics.drag_n} N` : r.stage_message;
-    const isRunning = ['queued', 'meshing', 'solving', 'postprocessing'].includes(r.status);
+  let qIdx = 0;
+  for (const r of activeList) {
+    const isRunning = activeStatuses.has(r.status);
+    const isQueued = r.status === 'queued';
+    if (isQueued) qIdx += 1;
+    const statusLabel = isQueued ? `QUEUED (#${qIdx} up)` : `${r.status.toUpperCase()} ${Math.round(r.progress_pct || 0)}%`;
     const div = document.createElement('div');
-    div.className = 'run-row' + (state.activeLogRunId === r.id ? ' selected' : '');
+    div.className = 'run-row' + (state.activeLogRunId === r.id ? ' selected' : '') + (isRunning ? ' running' : '');
     div.innerHTML = `
       <div class="run-row-top">
-        <strong>${r.name}</strong>
+        <strong>${isRunning ? '▶ ' : ''}${r.name}</strong>
         <div style="display:flex;gap:6px;align-items:center;">
-          <span class="badge ${statusBadgeClass(r.status)}">${r.status} ${Math.round(r.progress_pct || 0)}%</span>
-          ${isRunning ? `<button class="btn-xs btn-cancel" data-id="${r.id}">Stop</button>` : ''}
-          ${r.status === 'completed' ? `<button class="btn-xs btn-inspect" data-id="${r.id}">Inspect</button>` : ''}
-          <button class="btn-danger btn-del-run" data-id="${r.id}">×</button>
+          <span class="badge ${statusBadgeClass(r.status)}">${statusLabel}</span>
+          ${(isRunning || isQueued) ? `<button class="btn-xs btn-cancel" data-id="${r.id}">Stop</button>` : ''}
+          <button class="btn-danger btn-del-run" data-id="${r.id}" title="Delete run">×</button>
         </div>
       </div>
       <div class="run-row-meta">
         <span>${r.preset} · ${r.config.speed_mph} mph · yaw ${r.config.yaw_deg}° · ${r.config.n_cores}c</span>
-        <span>${cdTxt}</span>
+        <span>${r.stage_message || r.error_message || ''}</span>
       </div>
       <div class="progress-track"><div class="progress-fill" style="width:${r.progress_pct || 0}%"></div></div>
     `;
@@ -956,15 +987,11 @@ function renderRunsList() {
     if (state.activeLogRunId === b.dataset.id) state.activeLogRunId = null;
     loadRuns();
   }));
-  host.querySelectorAll('.btn-inspect').forEach(b => b.addEventListener('click', () => {
-    switchTab('results');
-    el('res-run-select').value = b.dataset.id;
-    loadRunDetails(b.dataset.id);
-  }));
 }
 
 async function refreshLiveTelemetry() {
-  const id = state.activeLogRunId || state.runs[0]?.id;
+  const activeRun = state.runs.find(r => ['meshing', 'solving', 'postprocessing'].includes(r.status));
+  const id = state.activeLogRunId || activeRun?.id || state.runs[0]?.id;
   if (!id) return;
   try {
     const [run, logData] = await Promise.all([
@@ -1027,7 +1054,61 @@ function populateResultSelectors() {
   if (completed.length && el('res-content').classList.contains('hidden')) {
     loadRunDetails(completed[0].id);
   }
+  renderCompletedHistoryGrid(completed);
   renderMultiCompareControls(completed);
+}
+
+function renderCompletedHistoryGrid(completed) {
+  const host = el('res-history-grid');
+  const cnt = el('res-history-count');
+  if (cnt) cnt.textContent = String(completed.length);
+  if (!host) return;
+  if (!completed.length) {
+    host.innerHTML = '<div class="hint">Completed runs will appear here as soon as they finish.</div>';
+    return;
+  }
+  const activeId = el('res-run-select')?.value || state.activeResultRun?.id || completed[0].id;
+  host.innerHTML = completed.map(r => {
+    const m = r.metrics || {};
+    const cd = m.cd != null ? `Cd ${m.cd.toFixed(4)}` : '—';
+    const drag = m.drag_n != null ? `${m.drag_n.toFixed(1)} N` : '';
+    const sel = r.id === activeId ? ' active' : '';
+    return `
+      <div class="res-hist-card${sel}" data-id="${r.id}">
+        <div class="res-hist-top">
+          <strong title="${r.name}">${r.name}</strong>
+          <button type="button" class="btn-danger btn-del-hist" data-id="${r.id}" title="Delete completed run">×</button>
+        </div>
+        <div class="res-hist-meta">
+          <span>${cd}${drag ? ` · ${drag}` : ''}</span>
+          <span>${r.preset} · ${r.config.speed_mph} mph</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  host.querySelectorAll('.res-hist-card').forEach(card => {
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      const id = card.dataset.id;
+      if (el('res-run-select')) el('res-run-select').value = id;
+      loadRunDetails(id);
+      renderCompletedHistoryGrid(state.runs.filter(r => r.status === 'completed'));
+    });
+  });
+
+  host.querySelectorAll('.btn-del-hist').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!confirm('Delete this completed run and all its mesh/result files?')) return;
+      await api(`/api/runs/${btn.dataset.id}`, { method: 'DELETE' });
+      if (state.activeResultRun?.id === btn.dataset.id) {
+        state.activeResultRun = null;
+        el('res-content')?.classList.add('hidden');
+      }
+      await loadRuns();
+    });
+  });
 }
 
 function renderMultiCompareControls(completed) {
@@ -1503,17 +1584,40 @@ function updateMRIPanes() {
 function renderAcousticsSection(runId, ac) {
   const badge = el('acoustics-summary-badge');
   const wBox = el('acoustics-whistles');
+  const plotsBox = el('res-acoustics-plots');
   const aGrid = el('acoustics-audio-grid');
 
   if (!ac || !ac.available) {
     badge.textContent = 'Steady RANS (Broadband Map Only)';
     badge.className = 'badge';
-    wBox.innerHTML = `<div class="tiny-help">Run a <strong>Whistle Hunter</strong> or <strong>Roof &amp; Rack Zoom Whistle Hunter</strong> preset to capture transient pressure FFT spectra, tonal whistle frequencies (Hz), and listenable <code>.wav</code> wind-noise audio previews.</div>`;
+    if (plotsBox) plotsBox.classList.add('hidden');
+    const whistleRuns = state.runs.filter(r => r.status === 'completed' && r.metrics?.acoustics?.available);
+    const jumpHtml = whistleRuns.length
+      ? `<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <span class="hint">Completed Whistle Hunter runs ready to inspect:</span>
+          ${whistleRuns.map(wr => {
+            const wac = wr.metrics.acoustics;
+            const wt = wac.top_whistle ? ` · ${wac.top_whistle.frequency_hz} Hz` : '';
+            return `<button type="button" class="btn-primary btn-jump-whistle" data-id="${wr.id}">Open: ${wr.name} (${wac.max_oaspl_dba} dBA${wt}) →</button>`;
+          }).join('')}
+        </div>`
+      : '';
+    wBox.innerHTML = `<div class="tiny-help">This run used a steady RANS preset (fast drag &amp; broadband noise map). Select a <strong>Whistle Hunter</strong> run for transient FFT spectra, tonal whistle frequencies (Hz), and listenable <code>.wav</code> audio previews.</div>${jumpHtml}`;
+    wBox.querySelectorAll('.btn-jump-whistle').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.id;
+        if (el('res-run-select')) el('res-run-select').value = id;
+        loadRunDetails(id);
+        renderCompletedHistoryGrid(state.runs.filter(r => r.status === 'completed'));
+      });
+    });
     Plotly.purge('res-acoustics-fft');
     Plotly.purge('res-acoustics-oct');
     aGrid.innerHTML = '';
     return;
   }
+
+  if (plotsBox) plotsBox.classList.remove('hidden');
 
   badge.textContent = `Transient IDDES · Fs ${ac.sample_rate_hz} Hz (Nyquist ${ac.nyquist_hz} Hz) · Peak ${ac.max_oaspl_dba} dBA`;
   badge.className = 'badge badge-ok';
@@ -1881,7 +1985,11 @@ function bindEvents() {
   });
 
   el('btn-refresh-runs').addEventListener('click', () => { loadRuns(); refreshLiveTelemetry(); });
-  el('res-run-select').addEventListener('change', (e) => loadRunDetails(e.target.value));
+  el('btn-goto-results')?.addEventListener('click', () => switchTab('results'));
+  el('res-run-select').addEventListener('change', (e) => {
+    loadRunDetails(e.target.value);
+    renderCompletedHistoryGrid(state.runs.filter(r => r.status === 'completed'));
+  });
   el('btn-run-compare').addEventListener('click', runCompare);
 
   // Batch Experiment Queue & Multi-Compare controls
