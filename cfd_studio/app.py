@@ -13,6 +13,7 @@ import psutil
 import trimesh
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -56,6 +57,7 @@ from .postprocess import extract_surface_3d_payload, list_available_3d_surfaces
 from .runner import RUNNER
 
 app = FastAPI(title="TruckCFD Studio", version="0.1.0")
+app.add_middleware(GZipMiddleware, minimum_size=50_000)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -300,7 +302,6 @@ def api_get_part_stl(
     part_id: str,
     transformed: bool = Query(True),
     yaw_deg: float = Query(0.0),
-    preview: bool = Query(True),
 ) -> Response:
     part = get_part(part_id)
     if not part:
@@ -311,24 +312,8 @@ def api_get_part_stl(
     if not transformed:
         return FileResponse(str(stl_path), media_type="application/octet-stream", filename=f"{part['slug']}.stl")
 
-    # Use a cached decimated preview mesh for ultra-dense Rhino models (>200k tris) so Three.js stays 60 FPS
-    src_path = stl_path
-    if preview and int(part["stats"].get("triangles", 0)) > 200_000:
-        preview_path = stl_path.parent / "preview.stl"
-        if not preview_path.exists():
-            try:
-                import pyvista as pv
-
-                pv_mesh = pv.read(str(stl_path))
-                target_reduction = max(0.0, min(0.92, 1.0 - (140_000.0 / max(pv_mesh.n_cells, 1))))
-                dec = pv_mesh.decimate_pro(target_reduction, preserve_topology=False)
-                dec.save(str(preview_path))
-            except Exception:
-                preview_path = stl_path
-        if preview_path.exists():
-            src_path = preview_path
-
-    mesh = trimesh.load(str(src_path), force="mesh")
+    # Serve full-fidelity transformed STL (GZipMiddleware compresses it fast over LAN with zero geometry artifacts)
+    mesh = trimesh.load(str(stl_path), force="mesh")
     tf = get_setting("base_transform")
     tmesh = apply_canonical_transform(mesh, tf, extra_yaw_deg=yaw_deg)
     data = tmesh.export(file_type="stl")

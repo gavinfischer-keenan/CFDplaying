@@ -33,12 +33,12 @@ FoamFile
 PRESETS: dict[str, dict[str, Any]] = {
     "quick_aero": {
         "label": "Quick Aero Check (Fast RANS)",
-        "description": "Coarse steady-state k-omega SST RANS (~3-8 min). Rapidly screens Cd, per-part drag, and flow separation.",
+        "description": "Steady-state k-omega SST RANS (~0.9-1.5M cells, ~2-5 min). Clean truck surface resolution with fast Cd & flow screening.",
         "transient": False,
         "roof_zoom": False,
-        "base_cell_m": 0.42,
-        "base_surf_level": (2, 3),
-        "mod_surf_level": (3, 4),
+        "base_cell_m": 0.30,
+        "base_surf_level": (3, 4),
+        "mod_surf_level": (4, 5),
         "near_box_level": 2,
         "wake_box_level": 1,
         "roof_box_level": 3,

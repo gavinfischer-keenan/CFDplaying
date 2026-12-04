@@ -588,11 +588,11 @@ def extract_surface_3d_payload(
         mesh = mesh.cell_data_to_point_data()
     tri = mesh.extract_surface().triangulate() if not isinstance(mesh, pv.PolyData) else mesh.triangulate()
 
-    # Cap triangles at ~160k for instant WebGL loading on ultra-fine meshes
-    if tri.n_cells > 160_000:
-        reduction = min(0.9, 1.0 - (140_000.0 / tri.n_cells))
+    # Cap triangles at ~350k only for massive meshes so hood/headlight details stay razor-sharp
+    if tri.n_cells > 350_000:
+        reduction = min(0.8, 1.0 - (300_000.0 / tri.n_cells))
         try:
-            tri = tri.decimate_pro(reduction, preserve_topology=False)
+            tri = tri.decimate_pro(reduction, preserve_topology=True, boundary_vertex_deletion=False)
         except Exception:
             pass
 

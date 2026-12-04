@@ -9,7 +9,7 @@ Environment=CFD_DATA_ROOT=/srv/cfd
 Environment=CFD_DEFAULT_CORES=16
 Environment=CFD_MAX_CORES=24
 Environment=PYVISTA_OFF_SCREEN=true
-ExecStart=/opt/cfd-studio/.venv/bin/uvicorn cfd_studio.app:app --host 0.0.0.0 --port 8080
+ExecStart=/usr/bin/xvfb-run -a -s "-screen 0 1280x1024x24" /opt/cfd-studio/.venv/bin/uvicorn cfd_studio.app:app --host 0.0.0.0 --port 8080
 Restart=always
 RestartSec=3
 
