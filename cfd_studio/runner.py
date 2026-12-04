@@ -15,6 +15,7 @@ from typing import Any
 
 from .config import find_openfoam_bashrc
 from .db import get_part, get_run, get_setting, list_runs, update_run, utc_now
+from .diagnostics import run_zero_recompute_diagnostics
 from .openfoam_builder import build_openfoam_case
 from .postprocess import postprocess_case
 
@@ -326,9 +327,14 @@ class CFDJobRunner:
                     parse_telemetry=True,
                 )
 
-            # 5. Post-processing & rendering
+            # 5. Post-processing, 9-slice MRI stack, 3D streamlines & Solution Hunter
             update_run(run_id, status="postprocessing", progress_pct=92.0, stage_message="Computing drag breakdown, renders & acoustic spectra")
             metrics = postprocess_case(case_dir, meta)
+            try:
+                update_run(run_id, progress_pct=96.0, stage_message="Extracting 9-slice MRI stack, 3D streamers & Solution Hunter")
+                run_zero_recompute_diagnostics(case_dir, meta)
+            except Exception:
+                pass
 
             update_run(
                 run_id,

@@ -1,0 +1,697 @@
+"""Zero-recompute CFD visual & diagnostic pack:
+  1. 9-Slice MRI Stack (4 Horizontal Z-levels + 5 Vertical Y-cuts)
+  2. 5 Toggleable 3D Smoke-Wand Streamline Rakes (incl. Under-Rack Gap Zoom)
+  3. Solution Hunter (3D Local Drag Density N/m^2, 3D Wake Loss Balloons, automated Top Hotspots)
+"""
+from __future__ import annotations
+
+import base64
+import json
+import math
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+
+from .acoustics import compute_proudman_acoustic_power_db
+from .config import AIR_DENSITY, find_openfoam_bashrc
+from .postprocess import _find_latest_cutting_planes, _find_surface_file, _render_2d_slice
+
+FOAM_DICT_HEADER = """FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      diagnosticsDict;
+}
+"""
+
+
+def compute_9_slice_planes(meta: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Compute exact 4 Horizontal (Z) + 5 Vertical (Y) slice positions tailored to the truck bounds."""
+    bmin = meta["truck_bounds_min"]
+    bmax = meta["truck_bounds_max"]
+    cx = round(0.5 * (bmin[0] + bmax[0]), 3)
+    cy = round(0.5 * (bmin[1] + bmax[1]), 3)
+    cz = round(0.5 * (max(0.0, bmin[2]) + bmax[2]), 3)
+
+    # Estimate base cab roof height (~1.87m on Ridgeline) vs upper roof-mod height (~2.13m)
+    z_top = float(bmax[2])
+    z_roof = round(max(1.92, z_top - 0.17), 3) if z_top > 1.95 else round(z_top - 0.12, 3)
+
+    # Half-body width (excluding extreme mirror tips; ~0.96m on Ridgeline)
+    half_w = min(0.96, 0.45 * float(bmax[1] - bmin[1]))
+
+    return {
+        # 4 Horizontal (Top-Down) Z-levels
+        "z1_roof": {
+            "group": "horizontal",
+            "order": 1,
+            "label": f"Z1: Roof / Rack / Box / Tank / Awning (Z={z_roof:.2f}m)",
+            "short": "Top: Roof & Rack",
+            "axis": 2,
+            "val": z_roof,
+            "point": [cx, cy, z_roof],
+            "normal": [0, 0, 1],
+        },
+        "z2_windows": {
+            "group": "horizontal",
+            "order": 2,
+            "label": "Z2: Mid Cabin Windows & Upper Bed Rack (Z=1.52m)",
+            "short": "Mid-Windows",
+            "axis": 2,
+            "val": 1.52,
+            "point": [cx, cy, 1.52],
+            "normal": [0, 0, 1],
+        },
+        "z3_doors": {
+            "group": "horizontal",
+            "order": 3,
+            "label": "Z3: Mid Cabin Doors, Mirrors & Bed Toolbox (Z=1.08m)",
+            "short": "Mid-Doors / Bed",
+            "axis": 2,
+            "val": 1.08,
+            "point": [cx, cy, 1.08],
+            "normal": [0, 0, 1],
+        },
+        "z4_wheels": {
+            "group": "horizontal",
+            "order": 4,
+            "label": "Z4: Mid Wheels, Nerf Bars & Hitch Step (Z=0.40m)",
+            "short": "Mid-Wheels / Nerf",
+            "axis": 2,
+            "val": 0.40,
+            "point": [cx, cy, 0.40],
+            "normal": [0, 0, 1],
+        },
+        # 5 Vertical (Side) Y-cuts across the width of the truck
+        "y1_driver_outer": {
+            "group": "vertical",
+            "order": 1,
+            "label": f"Y1: Driver Outside Edge / Nerf & Mirror (Y={-half_w:.2f}m)",
+            "short": "Driver Outer",
+            "axis": 1,
+            "val": round(-half_w, 3),
+            "point": [cx, round(-half_w, 3), cz],
+            "normal": [0, 1, 0],
+        },
+        "y2_driver_quarter": {
+            "group": "vertical",
+            "order": 2,
+            "label": "Y2: Driver 1/4 — 5.7° Water Tank & Rack Rail (Y=-0.58m)",
+            "short": "Driver 1/4 (Tank)",
+            "axis": 1,
+            "val": -0.58,
+            "point": [cx, -0.58, cz],
+            "normal": [0, 1, 0],
+        },
+        "y3_centerline": {
+            "group": "vertical",
+            "order": 3,
+            "label": "Y3: Centerline — Fairing, GrandTour Lo & Bed (Y=0.00m)",
+            "short": "Centerline",
+            "axis": 1,
+            "val": 0.0,
+            "point": [cx, 0.0, cz],
+            "normal": [0, 1, 0],
+        },
+        "y4_pass_quarter": {
+            "group": "vertical",
+            "order": 4,
+            "label": "Y4: Passenger 3/4 — Box Edge & Rack Rail (Y=+0.58m)",
+            "short": "Pass 3/4",
+            "axis": 1,
+            "val": 0.58,
+            "point": [cx, 0.58, cz],
+            "normal": [0, 1, 0],
+        },
+        "y5_pass_outer": {
+            "group": "vertical",
+            "order": 5,
+            "label": "Y5: Passenger Outside Edge — 78in Awning (Y=+0.88m)",
+            "short": "Pass Outer (Awning)",
+            "axis": 1,
+            "val": 0.88,
+            "point": [cx, 0.88, cz],
+            "normal": [0, 1, 0],
+        },
+    }
+
+
+def compute_smoke_rakes(meta: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Define 5 structured wind-tunnel smoke-wand rakes for 3D streamline integration."""
+    return {
+        "rake_roof": {
+            "label": "Roof & Fairing Flow (Centerline)",
+            "start": [0.95, 0.0, 1.25],
+            "end": [0.95, 0.0, 2.30],
+            "n_points": 16,
+        },
+        "rake_rack_gaps": {
+            "label": "Under-Rack & Fairing Gap Zoom",
+            "start": [1.78, -0.55, 1.72],
+            "end": [1.78, 0.55, 1.88],
+            "n_points": 16,
+        },
+        "rake_driver_tank": {
+            "label": "Driver Side & 5.7° Water Tank",
+            "start": [1.60, -0.64, 1.50],
+            "end": [1.60, -0.64, 2.18],
+            "n_points": 12,
+        },
+        "rake_pass_awning": {
+            "label": "Passenger Side & 78in Awning",
+            "start": [1.60, 0.88, 1.55],
+            "end": [1.60, 0.88, 2.20],
+            "n_points": 12,
+        },
+        "rake_lower_nerf": {
+            "label": "Lower Rocker & Nerf Bars",
+            "start": [1.10, -1.00, 0.18],
+            "end": [1.10, -0.82, 0.52],
+            "n_points": 10,
+        },
+    }
+
+
+def run_zero_recompute_diagnostics(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
+    """Run OpenFOAM postProcess (multiSlice + streamlines + wake iso-surface) on an already-solved case."""
+    bashrc = find_openfoam_bashrc()
+    if not bashrc:
+        raise RuntimeError("OpenFOAM not installed")
+
+    n_cores = int(meta.get("n_cores", 16))
+    is_parallel = (case_dir / "processor0").exists()
+    # Count actual processor dirs in case it differs
+    if is_parallel:
+        n_cores = len(list(case_dir.glob("processor*")))
+    solver = "pimpleFoam" if meta.get("transient") else "simpleFoam"
+    speed_ms = float(meta.get("speed_ms", 31.29))
+    speed_mph = float(meta.get("speed_mph", 70.0))
+
+    slices = compute_9_slice_planes(meta)
+    rakes = compute_smoke_rakes(meta)
+
+    # 1. Run 3 isolated OpenFOAM postProcess dicts (Slices, Wake Balloon, Streamlines)
+    #    so an issue in any single functionObject never blocks the other two.
+    slice_blocks = []
+    for sname, sinfo in slices.items():
+        px, py, pz = sinfo["point"]
+        nx, ny, nz = sinfo["normal"]
+        slice_blocks.append(
+            f"""            {sname}
+            {{
+                type        cuttingPlane;
+                planeType   pointAndNormal;
+                pointAndNormalDict
+                {{
+                    point   ({px} {py} {pz});
+                    normal  ({nx} {ny} {nz});
+                }}
+                interpolate true;
+            }}"""
+        )
+
+    slices_dict = FOAM_DICT_HEADER + f"""
+functions
+{{
+    multiSlices
+    {{
+        type            surfaces;
+        libs            (sampling);
+        surfaceFormat   vtk;
+        fields          (p U k omega);
+        interpolationScheme cellPoint;
+        surfaces
+        (
+{chr(10).join(slice_blocks)}
+        );
+    }}
+}}
+"""
+
+    # Incompressible kinematic total pressure: pTotal = p + 0.5*|U|^2
+    # Freestream pTotal = 0.5*U_inf^2; 45% energy-loss wake boundary = 0.55 * 0.5 * U_inf^2
+    p_tot_iso_val = round(0.5 * (speed_ms ** 2) * 0.55, 3)
+
+    wake_dict = FOAM_DICT_HEADER + f"""
+functions
+{{
+    totalPressureField
+    {{
+        type            pressure;
+        libs            (fieldFunctionObjects);
+        mode            total;
+        result          pTotal;
+        U               U;
+        p               p;
+        rho             rhoInf;
+        rhoInf          1.0;
+        pRef            0.0;
+    }}
+
+    wakeBalloon
+    {{
+        type            surfaces;
+        libs            (sampling);
+        surfaceFormat   vtk;
+        fields          (U p);
+        interpolationScheme cellPoint;
+        surfaces
+        (
+            wake_loss_iso
+            {{
+                type        isoSurface;
+                isoField    pTotal;
+                isoValue    {p_tot_iso_val};
+                interpolate true;
+                bounds      (-0.5 -2.2 0.08) (8.5 2.2 3.0);
+            }}
+        );
+    }}
+}}
+"""
+
+    stream_blocks = []
+    for rname, rinfo in rakes.items():
+        s0 = rinfo["start"]
+        s1 = rinfo["end"]
+        stream_blocks.append(
+            f"""    {rname}
+    {{
+        type            streamLine;
+        libs            (fieldFunctionObjects);
+        setFormat       vtk;
+        U               U;
+        fields          (U p);
+        lifeTime        5000;
+        nSubCycle       5;
+        cloud           {rname}Cloud;
+        direction       forward;
+        seedSampleSet
+        {{
+            type        uniform;
+            axis        distance;
+            start       ({s0[0]} {s0[1]} {s0[2]});
+            end         ({s1[0]} {s1[1]} {s1[2]});
+            nPoints     {rinfo['n_points']};
+        }}
+    }}"""
+        )
+
+    streams_dict = FOAM_DICT_HEADER + f"""
+functions
+{{
+{chr(10).join(stream_blocks)}
+}}
+"""
+
+    logs: list[str] = []
+    for dname, content in [
+        ("diagnosticsSlicesDict", slices_dict),
+        ("diagnosticsWakeDict", wake_dict),
+        ("diagnosticsStreamsDict", streams_dict),
+    ]:
+        (case_dir / "system" / dname).write_text(content, encoding="utf-8", newline="\n")
+        if is_parallel:
+            cmd = (
+                f'source "{bashrc}" && cd "{case_dir}" && '
+                f'mpirun --allow-run-as-root --use-hwthread-cpus --oversubscribe -np {n_cores} '
+                f'{solver} -postProcess -parallel -dict system/{dname} -latestTime </dev/null'
+            )
+        else:
+            cmd = f'source "{bashrc}" && cd "{case_dir}" && {solver} -postProcess -dict system/{dname} -latestTime'
+        res = subprocess.run(["bash", "-lc", cmd], capture_output=True, text=True, timeout=300)
+        logs.append(f"=== {dname} (rc={res.returncode}) ===\n{res.stdout}\n{res.stderr}\n")
+
+    (case_dir / "log.diagnostics").write_text("\n".join(logs), encoding="utf-8")
+
+    # 2. Render 2D MRI Slice Gallery (Velocity + Cp + Noise for all 9 slices)
+    import pyvista as pv
+
+    ms_root = case_dir / "postProcessing" / "multiSlices"
+    ms_time_dir = None
+    if ms_root.exists():
+        tdirs = sorted(
+            [d for d in ms_root.iterdir() if d.is_dir()],
+            key=lambda d: float(d.name) if d.name.replace(".", "", 1).isdigit() else 0.0,
+        )
+        if tdirs:
+            ms_time_dir = tdirs[-1]
+
+    cp_dir = _find_latest_cutting_planes(case_dir)
+    surf_vtk_ref = _find_surface_file(cp_dir, "truck_surface") if cp_dir else None
+
+    bmin = meta["truck_bounds_min"]
+    bmax = meta["truck_bounds_max"]
+    L = float(meta["truck_length_m"])
+    W = float(meta["truck_width_m"])
+    H = float(meta["truck_height_m"])
+    dom_zmin = float(meta["domain_bounds"]["min"][2])
+    xlim_side = (bmin[0] - 0.55 * L, bmax[0] + 1.15 * L)
+    ylim_side = (dom_zmin, bmax[2] + 0.85 * H)
+    xlim_top = (bmin[0] - 0.35 * L, bmax[0] + 0.85 * L)
+    ylim_top = (bmin[1] - 0.65 * W, bmax[1] + 0.65 * W)
+
+    slices_dir = case_dir / "renders" / "slices"
+    slices_dir.mkdir(parents=True, exist_ok=True)
+    rendered_slices: dict[str, dict[str, Any]] = {}
+
+    if ms_time_dir:
+        for sname, sinfo in slices.items():
+            vtp = _find_surface_file(ms_time_dir, sname)
+            if not vtp:
+                continue
+            m = pv.read(str(vtp))
+            if m.n_points < 3:
+                continue
+            is_horiz = sinfo["group"] == "horizontal"
+            axis_h, axis_v = (0, 1) if is_horiz else (0, 2)
+            xlim, ylim = (xlim_top, ylim_top) if is_horiz else (xlim_side, ylim_side)
+            xlabel, ylabel = ("X [m]", "Y [m]") if is_horiz else ("X [m]", "Z [m]")
+            files_map: dict[str, str] = {}
+
+            if "U" in m.array_names:
+                u_mag = np.linalg.norm(np.asarray(m["U"], dtype=np.float64), axis=1)
+                fn = f"{sname}_u_mag.png"
+                if _render_2d_slice(
+                    vtp, axis_h, axis_v, u_mag,
+                    f"{sinfo['label']} — Velocity ({speed_mph:.0f} mph)",
+                    "Velocity |U| [m/s]", "turbo", 0.0, speed_ms * 1.45,
+                    slices_dir / fn, xlim=xlim, ylim=ylim,
+                    xlabel=xlabel, ylabel=ylabel,
+                    outline_vtk=surf_vtk_ref, outline_slice_axis=sinfo["axis"], outline_slice_val=sinfo["val"],
+                ):
+                    files_map["u_mag"] = f"slices/{fn}"
+
+            if "p" in m.array_names:
+                cp_vals = np.asarray(m["p"], dtype=np.float64) / max(0.5 * speed_ms ** 2, 1e-6)
+                fn = f"{sname}_cp.png"
+                if _render_2d_slice(
+                    vtp, axis_h, axis_v, cp_vals,
+                    f"{sinfo['label']} — Pressure Cp ({speed_mph:.0f} mph)",
+                    "Pressure Coeff Cp [-]", "coolwarm", -1.2, 1.0,
+                    slices_dir / fn, xlim=xlim, ylim=ylim,
+                    xlabel=xlabel, ylabel=ylabel,
+                    outline_vtk=surf_vtk_ref, outline_slice_axis=sinfo["axis"], outline_slice_val=sinfo["val"],
+                ):
+                    files_map["cp"] = f"slices/{fn}"
+
+            if "k" in m.array_names and "omega" in m.array_names:
+                lw_db = compute_proudman_acoustic_power_db(
+                    np.asarray(m["k"], dtype=np.float64),
+                    np.asarray(m["omega"], dtype=np.float64),
+                )
+                vmax_db = max(65.0, float(np.percentile(lw_db, 99.5)))
+                vmin_db = max(0.0, vmax_db - 45.0)
+                fn = f"{sname}_noise_db.png"
+                if _render_2d_slice(
+                    vtp, axis_h, axis_v, lw_db,
+                    f"{sinfo['label']} — Broadband Wind Noise ({speed_mph:.0f} mph)",
+                    "Acoustic Power Level Lw [dB]", "inferno", vmin_db, vmax_db,
+                    slices_dir / fn, xlim=xlim, ylim=ylim,
+                    xlabel=xlabel, ylabel=ylabel,
+                    outline_vtk=surf_vtk_ref, outline_slice_axis=sinfo["axis"], outline_slice_val=sinfo["val"],
+                ):
+                    files_map["noise_db"] = f"slices/{fn}"
+
+            rendered_slices[sname] = {**sinfo, "images": files_map}
+
+    # 3. Extract 3D Streamlines into compact JSON for Three.js WebGL
+    streamlines_out = _extract_streamlines_json(case_dir, rakes, speed_ms)
+    (case_dir / "streamlines_3d.json").write_text(json.dumps(streamlines_out), encoding="utf-8")
+
+    # 4. Run Solution Hunter Hotspot Diagnosis
+    hunter = build_solution_hunter_report(case_dir, meta, surf_vtk_ref)
+    (case_dir / "solution_hunter.json").write_text(json.dumps(hunter, indent=2), encoding="utf-8")
+
+    summary = {
+        "available": True,
+        "slices": rendered_slices,
+        "streamlines_rakes": {k: {"label": v["label"], "n_lines": len(v["lines"])} for k, v in streamlines_out.get("rakes", {}).items()},
+        "has_wake_balloon": find_wake_balloon_vtp(case_dir) is not None,
+        "solution_hunter": hunter,
+    }
+    (case_dir / "diagnostics_meta.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    return summary
+
+
+def _extract_streamlines_json(case_dir: Path, rakes: dict[str, dict[str, Any]], speed_ms: float) -> dict[str, Any]:
+    """Read OpenFOAM streamLine VTK polylines and convert into compact speed-colored 3D line segments."""
+    import pyvista as pv
+
+    cmap = plt.get_cmap("turbo")
+    vmax = speed_ms * 1.45
+    out_rakes: dict[str, Any] = {}
+
+    for rname, rinfo in rakes.items():
+        r_root = case_dir / "postProcessing" / "sets" / rname
+        if not r_root.exists():
+            r_root = case_dir / "postProcessing" / rname
+        if not r_root.exists():
+            continue
+
+        # Find latest VTK polyline file inside r_root
+        vtk_files = sorted(list(r_root.rglob("*.vtk")) + list(r_root.rglob("*.vtp")))
+        if not vtk_files:
+            continue
+        mesh = pv.read(str(vtk_files[-1]))
+        if mesh.n_points < 2:
+            continue
+
+        pts = np.asarray(mesh.points, dtype=np.float64)
+        if "U" in mesh.point_data:
+            u_mag = np.linalg.norm(np.asarray(mesh.point_data["U"], dtype=np.float64), axis=1)
+        else:
+            u_mag = np.full(len(pts), speed_ms, dtype=np.float64)
+
+        lines_data = []
+        raw_lines = np.asarray(mesh.lines, dtype=np.int64)
+        idx = 0
+        while idx < len(raw_lines):
+            count = int(raw_lines[idx])
+            pt_ids = raw_lines[idx + 1 : idx + 1 + count]
+            idx += 1 + count
+            if count < 4:
+                continue
+            # Subsample densely integrated OpenFOAM streamlines to ~75 points per ribbon for smooth 60 FPS WebGL
+            step = max(1, count // 75)
+            sel = pt_ids[::step]
+            if sel[-1] != pt_ids[-1]:
+                sel = np.append(sel, pt_ids[-1])
+            l_pts = pts[sel]
+            # Clip very far downstream tail (> X = 9.0 m) so streamers stay centered around truck + wake
+            keep = (l_pts[:, 0] >= -1.5) & (l_pts[:, 0] <= 9.2)
+            if keep.sum() < 3:
+                continue
+            l_pts = l_pts[keep]
+            l_u = u_mag[sel][keep]
+            norm = np.clip(l_u / max(vmax, 1e-6), 0.0, 1.0)
+            rgb = np.clip(cmap(norm)[:, :3] * 255.0, 0, 255).astype(np.uint8)
+            lines_data.append(
+                {
+                    "pts": np.round(l_pts, 3).ravel().tolist(),
+                    "rgb": rgb.ravel().tolist(),
+                }
+            )
+
+        out_rakes[rname] = {"label": rinfo["label"], "lines": lines_data}
+
+    stops_rgba = cmap(np.linspace(0.0, 1.0, 9))
+    cmap_stops = ["#{:02x}{:02x}{:02x}".format(int(c[0] * 255), int(c[1] * 255), int(c[2] * 255)) for c in stops_rgba]
+    return {"rakes": out_rakes, "vmin": 0.0, "vmax": round(vmax, 2), "unit": "m/s", "cmap_stops": cmap_stops}
+
+
+def find_wake_balloon_vtp(case_dir: Path) -> Path | None:
+    wb_root = case_dir / "postProcessing" / "wakeBalloon"
+    if not wb_root.exists():
+        return None
+    files = sorted(list(wb_root.rglob("wake_loss_iso.vt*")))
+    return files[-1] if files else None
+
+
+def find_multislice_vtp(case_dir: Path, slice_name: str) -> Path | None:
+    ms_root = case_dir / "postProcessing" / "multiSlices"
+    if not ms_root.exists():
+        return None
+    tdirs = sorted(
+        [d for d in ms_root.iterdir() if d.is_dir()],
+        key=lambda d: float(d.name) if d.name.replace(".", "", 1).isdigit() else 0.0,
+    )
+    if not tdirs:
+        return None
+    return _find_surface_file(tdirs[-1], slice_name)
+
+
+def extract_wake_balloon_payload(case_dir: Path) -> dict[str, Any]:
+    """Extract 3D Total-Pressure Loss iso-surface ('Drag Wake Balloon') for Three.js WebGL."""
+    import pyvista as pv
+
+    vtp = find_wake_balloon_vtp(case_dir)
+    if not vtp:
+        raise FileNotFoundError("Wake balloon iso-surface not generated yet")
+    mesh = pv.read(str(vtp))
+    tri = mesh.extract_surface().triangulate() if not isinstance(mesh, pv.PolyData) else mesh.triangulate()
+    if tri.n_cells > 90_000:
+        try:
+            tri = tri.decimate_pro(min(0.85, 1.0 - 75_000.0 / tri.n_cells), preserve_topology=False)
+        except Exception:
+            pass
+    pts = np.asarray(tri.points, dtype=np.float32)
+    indices = np.asarray(tri.faces, dtype=np.int64).reshape(-1, 4)[:, 1:4].astype(np.uint32).ravel()
+    rgb = np.full((len(pts), 3), [168, 85, 247], dtype=np.uint8)  # vivid translucent purple wake cloud
+    return {
+        "surface": "wake_balloon",
+        "label": "Total Pressure Loss Wake (Cp_total = -0.35)",
+        "n_vertices": int(len(pts)),
+        "n_triangles": int(len(indices) // 3),
+        "positions_b64": base64.b64encode(pts.tobytes()).decode("ascii"),
+        "indices_b64": base64.b64encode(indices.tobytes()).decode("ascii"),
+        "colors_b64": base64.b64encode(rgb.tobytes()).decode("ascii"),
+    }
+
+
+def compute_surface_drag_density_pa(tri_pv) -> np.ndarray:
+    """Compute local streamwise pressure drag density d_x = (p * rho) * n_x [N/m^2] at each vertex.
+    Positive (red) = pushing backward (creating drag); Negative (blue) = forward suction thrust.
+    Note: OpenFOAM surface normals point outward from fluid or body; verify sign against overall drag!
+    """
+    with_n = tri_pv.compute_normals(point_normals=True, cell_normals=False, auto_orient_normals=False)
+    normals = np.asarray(with_n.point_data["Normals"], dtype=np.float64)
+    p_pa = np.asarray(tri_pv.point_data["p"], dtype=np.float64) * AIR_DENSITY
+    # Check sign: high positive pressure on front bumper (min X) should yield POSITIVE drag density!
+    pts = np.asarray(tri_pv.points, dtype=np.float64)
+    front_mask = pts[:, 0] < (pts[:, 0].min() + 0.35)
+    raw_dx = p_pa * normals[:, 0]
+    if front_mask.any() and float(np.mean(raw_dx[front_mask])) < 0:
+        raw_dx = -raw_dx
+    return raw_dx
+
+
+def _classify_zone(pos: list[float], meta: dict[str, Any]) -> tuple[str, str]:
+    """Map a 3D (x, y, z) coordinate on the Ridgeline to a human-readable zone + tailored aerodynamic fix."""
+    x, y, z = pos
+    if z > 1.72 and x < 2.55:
+        return (
+            "Front Roof Fairing & GrandTour Lo Nose",
+            "Bridge the 5in gap between the Cleaver front fairing and GrandTour Lo nose with a smooth continuous ramp (Mod 15) + seal fairing bottom edge to roof.",
+        )
+    if z > 1.87 and y > 0.65 and x > 2.8:
+        return (
+            "Passenger-Side 78in 270° Awning Nose/Wake",
+            "Add an 8in parabolic nose cone fairing cap to the blunt 7x7.5in awning front face (Mod 16 — ~40-50% drag reduction on awning).",
+        )
+    if z > 1.87 and y < -0.45 and x > 3.7:
+        return (
+            "Driver-Side 5-Gal Hot Water Tank Zone",
+            "Add the 5in octagonal nose cap + 8in boat-tail cone (Mod 17) and compare 0° straight vs 5.7° offset in Batch Compare.",
+        )
+    if 1.25 <= z <= 1.88 and x > 3.6 and abs(y) > 0.55:
+        return (
+            "Vantech Round Bed Rack Uprights & Crossbars",
+            "Snap-on NACA-0038 teardrop airfoil sleeves (Mod 14) over the 4 round Vantech posts cut cylinder drag 70-80% (~35-50 N saved) AND silence all 28 adjustment holes at once!",
+        )
+    if z < 0.50 and 1.2 < x < 3.6 and abs(y) > 0.70:
+        return (
+            "Lower Rocker & Ionic 3in Nerf Bars",
+            "Round 3in tubes sit in fast underbody/rocker shear flow (~16 N + door rumble). Run '08. No Nerf Bars' or add a small front end-fairing.",
+        )
+    if x < 0.85:
+        return (
+            "Front Bumper / Grille Stagnation",
+            "Normal OEM front stagnation (baseline vehicle frontal pressure — not caused by roof/bed mods).",
+        )
+    if x > 3.6 and z <= 1.72:
+        return (
+            "Open Pickup Bed Vortex & Tailgate Wake",
+            "Strong swirling recirculation behind cab window — a soft/hard tonneau cover or bed-gap fairing significantly reduces low-frequency buffeting & drag.",
+        )
+    return (
+        "Cab Roof / Side Mirror / A-Pillar Wake",
+        "High-speed acceleration over A-pillars & rack side rails — sealing Cleaver T-slots and side gaps cuts high-frequency wind roar.",
+    )
+
+
+def build_solution_hunter_report(case_dir: Path, meta: dict[str, Any], surf_vtk: Path | None) -> dict[str, Any]:
+    """Automatically pinpoint the Top Drag & Noise Hotspots with 3D callout pins and actionable recommendations."""
+    import pyvista as pv
+
+    metrics_path = case_dir / "metrics.json"
+    metrics = json.loads(metrics_path.read_text(encoding="utf-8")) if metrics_path.exists() else {}
+    part_breakdown = metrics.get("part_breakdown") or []
+
+    hotspots: list[dict[str, Any]] = []
+    if surf_vtk and surf_vtk.exists():
+        m = pv.read(str(surf_vtk))
+        tri = m.extract_surface().triangulate() if not isinstance(m, pv.PolyData) else m.triangulate()
+        if "p" in tri.point_data and tri.n_points > 50:
+            dx_pa = compute_surface_drag_density_pa(tri)
+            pts = np.asarray(tri.points, dtype=np.float64)
+
+            # Focus Solution Hunter on MOD / Upper / Rocker zones first (skip OEM front grille x < 0.55)
+            mod_mask = (pts[:, 0] > 0.65) & ((pts[:, 2] > 1.32) | (pts[:, 2] < 0.42))
+            cand_idx = np.where(mod_mask)[0]
+            if len(cand_idx) > 20:
+                order = cand_idx[np.argsort(dx_pa[cand_idx])[::-1]]
+                picked: list[np.ndarray] = []
+                for idx in order:
+                    pt = pts[idx]
+                    val = float(dx_pa[idx])
+                    if val < 40.0:
+                        break
+                    # Non-maximum suppression: keep hotspots at least 0.75m apart so each points to a distinct feature
+                    if any(np.linalg.norm(pt - prev) < 0.75 for prev in picked):
+                        continue
+                    picked.append(pt)
+                    zone, rec = _classify_zone(pt.tolist(), meta)
+                    hotspots.append(
+                        {
+                            "rank": len(hotspots) + 1,
+                            "kind": "drag",
+                            "zone": zone,
+                            "pos": [round(float(pt[0]), 3), round(float(pt[1]), 3), round(float(pt[2]), 3)],
+                            "severity": f"{val:.0f} N/m²",
+                            "recommendation": rec,
+                        }
+                    )
+                    if len(hotspots) >= 5:
+                        break
+
+        # Add top broadband noise hotspot from centerline_y0 or truck_surface k/omega
+        if "k" in tri.point_data and "omega" in tri.point_data:
+            lw = compute_proudman_acoustic_power_db(
+                np.asarray(tri.point_data["k"], dtype=np.float64),
+                np.asarray(tri.point_data["omega"], dtype=np.float64),
+            )
+            pts = np.asarray(tri.points, dtype=np.float64)
+            hi = np.where(pts[:, 0] > 1.2)[0]
+            if len(hi) > 0:
+                top_i = hi[int(np.argmax(lw[hi]))]
+                pt = pts[top_i]
+                zone, rec = _classify_zone(pt.tolist(), meta)
+                hotspots.append(
+                    {
+                        "rank": len(hotspots) + 1,
+                        "kind": "noise",
+                        "zone": f"Peak Noise Source — {zone}",
+                        "pos": [round(float(pt[0]), 3), round(float(pt[1]), 3), round(float(pt[2]), 3)],
+                        "severity": f"{float(lw[top_i]):.1f} dB",
+                        "recommendation": rec,
+                    }
+                )
+
+    # Pair with top add-on drag components from force breakdown
+    mod_villains = sorted(
+        [p for p in part_breakdown if p.get("role") == "mod" and p.get("drag_n", 0) > 2.0],
+        key=lambda x: x["drag_n"],
+        reverse=True,
+    )
+
+    return {
+        "hotspots": hotspots,
+        "top_mod_villains": mod_villains[:6],
+    }

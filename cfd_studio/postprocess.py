@@ -556,15 +556,27 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
     return metrics
 
 
+MULTISLICE_NAMES = (
+    "z1_roof", "z2_windows", "z3_doors", "z4_wheels",
+    "y1_driver_outer", "y2_driver_quarter", "y3_centerline", "y4_pass_quarter", "y5_pass_outer",
+)
+
+
 def list_available_3d_surfaces(case_dir: Path) -> list[str]:
-    """Return available 3D VTK/VTP cuttingPlane/patch surface names for interactive viewing."""
+    """Return available 3D VTK/VTP cuttingPlane/patch/multiSlice surface names for interactive viewing."""
+    from .diagnostics import find_multislice_vtp, find_wake_balloon_vtp
+
     cp_dir = _find_latest_cutting_planes(case_dir)
-    if not cp_dir:
-        return []
     out = []
-    for name in ("truck_surface", "centerline_y0", "roof_z"):
-        if _find_surface_file(cp_dir, name) is not None:
-            out.append(name)
+    if cp_dir:
+        for name in ("truck_surface", "centerline_y0", "roof_z"):
+            if _find_surface_file(cp_dir, name) is not None:
+                out.append(name)
+    for sname in MULTISLICE_NAMES:
+        if find_multislice_vtp(case_dir, sname) is not None:
+            out.append(sname)
+    if find_wake_balloon_vtp(case_dir) is not None:
+        out.append("wake_balloon")
     return out
 
 
@@ -578,14 +590,19 @@ def extract_surface_3d_payload(
     """Extract a compact triangulated, vertex-colored 3D mesh payload for Three.js WebGL viewing."""
     import base64
     import pyvista as pv
+    from .diagnostics import compute_surface_drag_density_pa, find_multislice_vtp
 
-    if surface_name not in ("truck_surface", "centerline_y0", "roof_z"):
+    allowed = ("truck_surface", "centerline_y0", "roof_z") + MULTISLICE_NAMES
+    if surface_name not in allowed:
         raise ValueError(f"Unknown surface '{surface_name}'")
 
-    cp_dir = _find_latest_cutting_planes(case_dir)
-    if not cp_dir:
-        raise FileNotFoundError("No 3D surface data found for this run")
-    surf_path = _find_surface_file(cp_dir, surface_name)
+    surf_path: Path | None = None
+    if surface_name in MULTISLICE_NAMES:
+        surf_path = find_multislice_vtp(case_dir, surface_name)
+    else:
+        cp_dir = _find_latest_cutting_planes(case_dir)
+        if cp_dir:
+            surf_path = _find_surface_file(cp_dir, surface_name)
     if not surf_path:
         raise FileNotFoundError(f"Surface '{surface_name}' not available for this run")
 
@@ -594,7 +611,7 @@ def extract_surface_3d_payload(
         raise ValueError(f"Surface '{surface_name}' is empty")
 
     # Clip huge wind-tunnel cutting planes cleanly to the near-truck region for 3D inspection
-    if clip_slices and surface_name in ("centerline_y0", "roof_z"):
+    if clip_slices and surface_name != "truck_surface":
         bmin = meta["truck_bounds_min"]
         bmax = meta["truck_bounds_max"]
         L = float(meta["truck_length_m"])
@@ -643,7 +660,15 @@ def extract_surface_3d_payload(
         label = "Solid Truck Geometry"
         vmin, vmax = 0.0, 1.0
     else:
-        if field == "u_mag" and ("U" in tri.point_data or "p" in tri.point_data):
+        if field == "drag_density" and surface_name == "truck_surface" and "p" in tri.point_data:
+            vals = compute_surface_drag_density_pa(tri)
+            cmap_name = "coolwarm"
+            q_pa = 0.5 * AIR_DENSITY * (speed_ms ** 2)
+            vmax = round(q_pa * 0.75, 1)
+            vmin = -vmax
+            unit = "N/m²"
+            label = "Local Surface Drag Density (+Red = Drag)"
+        elif field == "u_mag" and ("U" in tri.point_data or "p" in tri.point_data):
             if surface_name == "truck_surface" and "p" in tri.point_data:
                 # On a noSlip wall U=0; compute outer boundary-layer edge speed U_edge = U_inf * sqrt(max(0, 1 - Cp))
                 cp_arr = np.asarray(tri.point_data["p"], dtype=np.float64) / max(0.5 * speed_ms ** 2, 1e-6)

@@ -22,6 +22,7 @@ from .config import (
     CASES_DIR,
     DATA_ROOT,
     DEFAULT_CORES,
+    EXPORTS_DIR,
     LIBRARY_DIR,
     MAX_CORES,
     WEB_DIR,
@@ -52,6 +53,7 @@ from .geometry import (
     load_mesh,
     slugify,
 )
+from .diagnostics import extract_wake_balloon_payload, run_zero_recompute_diagnostics
 from .openfoam_builder import PRESETS, compute_default_probes
 from .postprocess import extract_surface_3d_payload, list_available_3d_surfaces
 from .runner import RUNNER
@@ -604,6 +606,51 @@ def api_get_3d_field(
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@app.get("/api/runs/{run_id}/diagnostics")
+def api_get_diagnostics(run_id: str) -> dict[str, Any]:
+    run = get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    dpath = Path(run["case_dir"]) / "diagnostics_meta.json"
+    if not dpath.exists():
+        return {"available": False}
+    return json.loads(dpath.read_text(encoding="utf-8"))
+
+
+@app.post("/api/runs/{run_id}/diagnostics/generate")
+def api_generate_diagnostics(run_id: str) -> dict[str, Any]:
+    run = get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    if run["status"] != "completed":
+        raise HTTPException(status_code=400, detail="Run must be completed first")
+    case_dir = Path(run["case_dir"])
+    meta = json.loads((case_dir / "case_meta.json").read_text(encoding="utf-8"))
+    return run_zero_recompute_diagnostics(case_dir, meta)
+
+
+@app.get("/api/runs/{run_id}/streamlines3d")
+def api_get_streamlines3d(run_id: str) -> dict[str, Any]:
+    run = get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    spath = Path(run["case_dir"]) / "streamlines_3d.json"
+    if not spath.exists():
+        raise HTTPException(status_code=404, detail="3D streamlines not generated yet for this run")
+    return json.loads(spath.read_text(encoding="utf-8"))
+
+
+@app.get("/api/runs/{run_id}/wake3d")
+def api_get_wake3d(run_id: str) -> dict[str, Any]:
+    run = get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    try:
+        return extract_wake_balloon_payload(Path(run["case_dir"]))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @app.get("/api/compare")
 def api_compare_runs(
     baseline_id: str = Query(...),
@@ -662,6 +709,32 @@ def api_compare_runs(
             "broadband_roof_peak_db": delta_broadband_db,
         },
     }
+
+
+@app.get("/api/fabricate")
+def api_list_fabricate_stls() -> dict[str, Any]:
+    fab_dir = EXPORTS_DIR / "fabricate"
+    if not fab_dir.exists():
+        return {"files": []}
+    out = []
+    for p in sorted(fab_dir.glob("*.stl")):
+        out.append(
+            {
+                "filename": p.name,
+                "size_kb": round(p.stat().st_size / 1024.0, 1),
+                "url": f"/api/fabricate/{p.name}",
+            }
+        )
+    return {"files": out}
+
+
+@app.get("/api/fabricate/{filename}")
+def api_download_fabricate_stl(filename: str) -> FileResponse:
+    fab_dir = (EXPORTS_DIR / "fabricate").resolve()
+    target = (fab_dir / filename).resolve()
+    if not str(target).startswith(str(fab_dir)) or not target.exists() or target.suffix.lower() != ".stl":
+        raise HTTPException(status_code=404, detail="Fabrication STL not found")
+    return FileResponse(str(target), media_type="application/octet-stream", filename=target.name)
 
 
 # Serve Web Studio static frontend

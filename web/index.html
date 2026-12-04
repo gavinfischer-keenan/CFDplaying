@@ -315,6 +315,60 @@
           </div>
         </div>
 
+        <!-- Solution Hunter Automated Diagnosis Card -->
+        <div class="card" id="solution-hunter-card">
+          <div class="card-header">
+            <h3>Solution Hunter — Automated Drag &amp; Noise Hotspots</h3>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button type="button" class="btn-secondary hidden" id="btn-gen-diagnostics">Extract 9-Slice + 3D Streamers + Solution Hunter</button>
+              <button type="button" class="btn-primary hidden" id="btn-hunter-3d">Inspect Drag Density &amp; Wake Balloons in 3D ⟳</button>
+            </div>
+          </div>
+          <div id="hunter-status" class="status-msg"></div>
+          <div id="hunter-grid" class="hunter-grid"></div>
+          <div id="hunter-fab-strip" class="chip-box" style="margin-top:10px;"></div>
+        </div>
+
+        <!-- 9-Slice MRI Explorer (4 Horizontal Z-Levels + 5 Vertical Y-Cuts) -->
+        <div class="card hidden" id="mri-explorer-card">
+          <div class="card-header">
+            <h3>9-Slice MRI Flow Explorer (4 Horizontal Levels × 5 Vertical Cuts)</h3>
+            <div class="pill-group" id="mri-field-pills">
+              <button type="button" class="btn-xs mri-field-btn active" data-field="u_mag">Velocity |U|</button>
+              <button type="button" class="btn-xs mri-field-btn" data-field="cp">Pressure Cp</button>
+              <button type="button" class="btn-xs mri-field-btn" data-field="noise_db">Broadband Noise</button>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="mri-pane">
+              <div class="mri-tabs" id="mri-z-tabs"></div>
+              <div class="render-card">
+                <div class="render-img-wrap" id="mri-z-wrap">
+                  <img id="mri-z-img" src="" alt="Horizontal Z slice" />
+                  <span class="render-zoom-tag">Click to Zoom ⤢</span>
+                </div>
+                <div class="render-caption">
+                  <span id="mri-z-caption">—</span>
+                  <button type="button" class="btn-xs" id="mri-z-3d">Spin in 3D ⟳</button>
+                </div>
+              </div>
+            </div>
+            <div class="mri-pane">
+              <div class="mri-tabs" id="mri-y-tabs"></div>
+              <div class="render-card">
+                <div class="render-img-wrap" id="mri-y-wrap">
+                  <img id="mri-y-img" src="" alt="Vertical Y slice" />
+                  <span class="render-zoom-tag">Click to Zoom ⤢</span>
+                </div>
+                <div class="render-caption">
+                  <span id="mri-y-caption">—</span>
+                  <button type="button" class="btn-xs" id="mri-y-3d">Spin in 3D ⟳</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Flow & Broadband Noise Visuals -->
         <div class="card">
           <div class="card-header">
@@ -349,7 +403,9 @@
       <div class="card">
         <div class="card-header">
           <h3>1. Queue Multi-Setup Experiment Batch (Let .5.10 Run All Selected Setups)</h3>
-          <div style="display:flex;gap:6px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn-xs" id="btn-batch-mods" title="Check all 5 Solution Mod Before/After Setups (14-18)">Solution Mods (14–18)</button>
+            <button type="button" class="btn-xs" id="btn-batch-sens" title="Check Stock Sensitivity & Sealing Setups (01-12)">Stock Sensitivity (01–12)</button>
             <button type="button" class="btn-xs" id="btn-batch-all">Check All</button>
             <button type="button" class="btn-xs" id="btn-batch-none">Clear</button>
           </div>
@@ -472,22 +528,54 @@
             <span>Field:</span>
             <select id="v3d-field">
               <option value="cp">Pressure Cp [-]</option>
+              <option value="drag_density">Solution Hunter: Drag Density [N/m²]</option>
               <option value="u_mag">Velocity |U| [m/s]</option>
               <option value="noise_db">Broadband Wind Noise [dB]</option>
             </select>
           </label>
-          <label class="inline-check"><input type="checkbox" id="v3d-chk-truck" checked /> Truck Surface</label>
-          <label class="inline-check"><input type="checkbox" id="v3d-chk-truck-solid" /> Solid Truck</label>
-          <label class="inline-check"><input type="checkbox" id="v3d-chk-y0" /> Centerline Slice</label>
-          <label class="inline-check"><input type="checkbox" id="v3d-chk-roof" /> Roof/Rack Slice</label>
+          <label class="v3d-inline">
+            <span>H-Slice:</span>
+            <select id="v3d-z-slice">
+              <option value="">Off</option>
+              <option value="z1_roof">Z1: Roof &amp; Rack</option>
+              <option value="z2_windows">Z2: Mid-Windows</option>
+              <option value="z3_doors">Z3: Mid-Doors/Bed</option>
+              <option value="z4_wheels">Z4: Mid-Wheels/Nerf</option>
+            </select>
+          </label>
+          <label class="v3d-inline">
+            <span>V-Slice:</span>
+            <select id="v3d-y-slice">
+              <option value="">Off</option>
+              <option value="y1_driver_outer">Y1: Driver Outer</option>
+              <option value="y2_driver_quarter">Y2: Driver 1/4 (Tank)</option>
+              <option value="y3_centerline">Y3: Centerline</option>
+              <option value="y4_pass_quarter">Y4: Pass 3/4</option>
+              <option value="y5_pass_outer">Y5: Pass Outer (Awning)</option>
+            </select>
+          </label>
+          <label class="inline-check"><input type="checkbox" id="v3d-chk-truck" checked /> Truck</label>
+          <label class="inline-check"><input type="checkbox" id="v3d-chk-truck-solid" /> Solid</label>
+          <label class="inline-check"><input type="checkbox" id="v3d-chk-wake" /> Wake Balloons</label>
+          <label class="inline-check"><input type="checkbox" id="v3d-chk-hotspots" /> Hotspots</label>
           <label class="inline-check"><input type="checkbox" id="v3d-chk-probes" /> Mics</label>
           <label class="inline-check"><input type="checkbox" id="v3d-chk-wire" /> Wire</label>
           <label class="v3d-inline">
             <span>Slice α:</span>
-            <input type="range" id="v3d-opacity" min="0.2" max="1" step="0.05" value="0.92" style="width:70px;" />
+            <input type="range" id="v3d-opacity" min="0.2" max="1" step="0.05" value="0.90" style="width:64px;" />
           </label>
           <button type="button" class="btn-danger" id="v3d-close">Close (Esc)</button>
         </div>
+      </div>
+
+      <!-- Second Bar: 3D Smoke-Wand Streamers -->
+      <div class="viewer3d-stream-bar" id="v3d-stream-bar">
+        <span class="badge badge-cyan">3D STREAMERS (SMOKE WANDS)</span>
+        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_roof" /> Roof &amp; Fairing</label>
+        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_rack_gaps" /> Under-Rack Gaps</label>
+        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_driver_tank" /> Driver &amp; 5.7° Tank</label>
+        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_pass_awning" /> Pass &amp; 78" Awning</label>
+        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_lower_nerf" /> Lower Nerf Bars</label>
       </div>
 
       <div class="viewer3d-canvas-wrap">
@@ -514,6 +602,7 @@
           <button type="button" class="btn-xs" data-v3d-cam="top">Top</button>
           <button type="button" class="btn-xs" data-v3d-cam="front">Front</button>
           <button type="button" class="btn-xs" data-v3d-cam="roof">Roof Rack Zoom</button>
+          <button type="button" class="btn-xs" data-v3d-cam="rack_gap">Under-Rack Gap Zoom</button>
         </div>
       </div>
     </div>
