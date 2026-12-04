@@ -553,14 +553,23 @@
         </div>
       </div>
 
-      <!-- Second Bar: 3D Smoke-Wand Streamers -->
+      <!-- Second Bar: 3D Smoke-Wand Streamers (Show All + 5 Vertical + 4 Zone/Horizontal Splits) -->
       <div class="viewer3d-stream-bar" id="v3d-stream-bar">
-        <span class="badge badge-cyan">3D STREAMERS (SMOKE WANDS)</span>
-        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_roof" /> Roof &amp; Fairing</label>
-        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_rack_gaps" /> Under-Rack Gaps</label>
-        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_driver_tank" /> Driver &amp; 5.7° Tank</label>
-        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_pass_awning" /> Pass &amp; 78" Awning</label>
-        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_lower_nerf" /> Lower Nerf Bars</label>
+        <span class="badge badge-cyan">3D STREAMERS</span>
+        <button type="button" class="btn-primary btn-xs" id="v3d-rakes-all">Show All</button>
+        <button type="button" class="btn-xs" id="v3d-rakes-vert">5 Vertical</button>
+        <button type="button" class="btn-xs" id="v3d-rakes-none">Off</button>
+        <span style="color:#475569;">|</span>
+        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_v1_driver_outer" /> V1 Drv Out</label>
+        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_v2_driver_quarter" /> V2 Drv 1/4</label>
+        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_v3_centerline" /> V3 Center</label>
+        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_v4_pass_quarter" /> V4 Pass 3/4</label>
+        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_v5_pass_outer" /> V5 Pass Out</label>
+        <span style="color:#475569;">|</span>
+        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_h1_underbody" /> Underbody/Nerf</label>
+        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_h2_doors" /> Doors/Mirrors</label>
+        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_h3_rack_gaps" /> Rack Gaps</label>
+        <label class="inline-check"><input type="checkbox" class="v3d-rake-chk" value="rake_h4_bed" /> Bed Vortex</label>
       </div>
 
       <div class="viewer3d-canvas-wrap">

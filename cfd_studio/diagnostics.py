@@ -143,37 +143,63 @@ def compute_9_slice_planes(meta: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def compute_smoke_rakes(meta: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Define 5 structured wind-tunnel smoke-wand rakes for 3D streamline integration."""
+    """Define 5 Full-Height Vertical (Y1-Y5) + 3 Horizontal (Underbody, Doors, Under-Rack) 3D smoke-wand rakes."""
     return {
-        "rake_roof": {
-            "label": "Roof & Fairing Flow (Centerline)",
-            "start": [0.95, 0.0, 1.25],
-            "end": [0.95, 0.0, 2.30],
-            "n_points": 16,
+        # 5 Full-Height Vertical Smoke Curtains (Ground Z=0.12m -> Above Roof Box Z=2.28m, ahead of front bumper)
+        "rake_v1_driver_outer": {
+            "label": "V1: Driver Outer (Tires / Mirror / Nerf)",
+            "start": [-0.55, -0.94, 0.14],
+            "end": [-0.55, -0.94, 2.22],
+            "n_points": 18,
         },
-        "rake_rack_gaps": {
-            "label": "Under-Rack & Fairing Gap Zoom",
-            "start": [1.78, -0.55, 1.72],
-            "end": [1.78, 0.55, 1.88],
-            "n_points": 16,
+        "rake_v2_driver_quarter": {
+            "label": "V2: Driver 1/4 (5.7° Water Tank & Rack)",
+            "start": [-0.55, -0.58, 0.14],
+            "end": [-0.55, -0.58, 2.24],
+            "n_points": 20,
         },
-        "rake_driver_tank": {
-            "label": "Driver Side & 5.7° Water Tank",
-            "start": [1.60, -0.64, 1.50],
-            "end": [1.60, -0.64, 2.18],
-            "n_points": 12,
+        "rake_v3_centerline": {
+            "label": "V3: Centerline (Ground → Hood → Box)",
+            "start": [-0.55, 0.0, 0.12],
+            "end": [-0.55, 0.0, 2.28],
+            "n_points": 22,
         },
-        "rake_pass_awning": {
-            "label": "Passenger Side & 78in Awning",
-            "start": [1.60, 0.88, 1.55],
-            "end": [1.60, 0.88, 2.20],
-            "n_points": 12,
+        "rake_v4_pass_quarter": {
+            "label": "V4: Pass 3/4 (Box Edge & Rack Rail)",
+            "start": [-0.55, 0.58, 0.14],
+            "end": [-0.55, 0.58, 2.24],
+            "n_points": 20,
         },
-        "rake_lower_nerf": {
-            "label": "Lower Rocker & Nerf Bars",
-            "start": [1.10, -1.00, 0.18],
-            "end": [1.10, -0.82, 0.52],
-            "n_points": 10,
+        "rake_v5_pass_outer": {
+            "label": "V5: Pass Outer (78in Awning & Tires)",
+            "start": [-0.55, 0.88, 0.14],
+            "end": [-0.55, 0.88, 2.22],
+            "n_points": 18,
+        },
+        # 3 Horizontal Cross-Car Smoke Rakes (Full Width)
+        "rake_h1_underbody": {
+            "label": "H1: Underbody, Wheels & Nerf Bars (Z=0.28m)",
+            "start": [-0.55, -1.08, 0.28],
+            "end": [-0.55, 1.08, 0.28],
+            "n_points": 20,
+        },
+        "rake_h2_doors": {
+            "label": "H2: Mid-Doors, Mirrors & Bed (Z=1.08m)",
+            "start": [-0.55, -1.08, 1.08],
+            "end": [-0.55, 1.08, 1.08],
+            "n_points": 18,
+        },
+        "rake_h3_rack_gaps": {
+            "label": "H3: Under-Rack & Fairing Gap Zoom (Z=1.78m)",
+            "start": [1.65, -0.66, 1.78],
+            "end": [1.65, 0.66, 1.78],
+            "n_points": 18,
+        },
+        "rake_h4_bed": {
+            "label": "H4: Pickup Bed Vortex & Vantech Wake (Z=1.45m)",
+            "start": [3.58, -0.76, 1.45],
+            "end": [3.58, 0.76, 1.45],
+            "n_points": 18,
         },
     }
 

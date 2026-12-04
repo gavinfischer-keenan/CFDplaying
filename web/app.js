@@ -1564,7 +1564,7 @@ function renderCleanVisualSquares(run, m, diag, avail3d) {
       const kind = wrap.dataset.card;
       if (kind === '3d') {
         if (avail3d.includes('truck_surface')) {
-          open3DViewer(runId, run.name, { field: 'cp', showTruck: true, solidTruck: false, rakes: ['rake_roof'], cam: 'iso' });
+          open3DViewer(runId, run.name, { field: 'cp', showTruck: true, solidTruck: false, rakes: ['rake_v3_centerline', 'rake_h1_underbody'], cam: 'iso' });
         } else {
           openLightbox([{ src: `/api/runs/${runId}/files/${surfThumb}`, caption: '3D Surface Pressure Cp' }], 0);
         }
@@ -1626,7 +1626,7 @@ function renderSolutionHunter(run, diag) {
           solidTruck: false,
           showWake: true,
           showHotspots: true,
-          rakes: ['rake_roof', 'rake_rack_gaps'],
+          rakes: ['rake_v3_centerline', 'rake_h3_rack_gaps'],
           focusPos: h.pos,
         });
       });
@@ -2177,7 +2177,7 @@ function bindEvents() {
       solidTruck: false,
       showWake: true,
       showHotspots: true,
-      rakes: ['rake_roof', 'rake_rack_gaps'],
+      rakes: ['rake_v3_centerline', 'rake_h3_rack_gaps'],
       cam: 'iso',
     });
   });
@@ -2199,6 +2199,18 @@ function bindEvents() {
     el(id).addEventListener('change', refreshViewer3DScene);
   }
   document.querySelectorAll('.v3d-rake-chk').forEach(c => c.addEventListener('change', refreshViewer3DScene));
+  el('v3d-rakes-all')?.addEventListener('click', () => {
+    document.querySelectorAll('.v3d-rake-chk').forEach(c => { c.checked = true; });
+    refreshViewer3DScene();
+  });
+  el('v3d-rakes-vert')?.addEventListener('click', () => {
+    document.querySelectorAll('.v3d-rake-chk').forEach(c => { c.checked = c.value.startsWith('rake_v'); });
+    refreshViewer3DScene();
+  });
+  el('v3d-rakes-none')?.addEventListener('click', () => {
+    document.querySelectorAll('.v3d-rake-chk').forEach(c => { c.checked = false; });
+    refreshViewer3DScene();
+  });
   document.querySelectorAll('[data-v3d-cam]').forEach(btn => {
     btn.addEventListener('click', () => setV3DCamera(btn.dataset.v3dCam));
   });
