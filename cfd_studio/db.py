@@ -17,7 +17,9 @@ def utc_now() -> str:
 
 def init_db(db_path: Path = DB_PATH) -> None:
     ensure_dirs()
-    with sqlite3.connect(db_path) as conn:
+    with sqlite3.connect(db_path, timeout=15.0) as conn:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS settings (
@@ -84,7 +86,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
 
 @contextmanager
 def get_conn(db_path: Path = DB_PATH):
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=15.0)
     conn.row_factory = sqlite3.Row
     try:
         yield conn

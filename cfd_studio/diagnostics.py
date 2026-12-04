@@ -143,9 +143,9 @@ def compute_9_slice_planes(meta: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def compute_smoke_rakes(meta: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Define 5 Full-Height Vertical (Y1-Y5) + 3 Horizontal (Underbody, Doors, Under-Rack) 3D smoke-wand rakes."""
+    """Define 7 Full-Height Vertical + 5 Horizontal/Zone 3D smoke-wand rakes covering the entire vehicle."""
     return {
-        # 5 Full-Height Vertical Smoke Curtains (Ground Z=0.12m -> Above Roof Box Z=2.28m, ahead of front bumper)
+        # 7 Full-Height Vertical Smoke Curtains (Ground Z=0.12m -> Above Roof Box Z=2.28m, ahead of front bumper)
         "rake_v1_driver_outer": {
             "label": "V1: Driver Outer (Tires / Mirror / Nerf)",
             "start": [-0.55, -0.94, 0.14],
@@ -158,11 +158,23 @@ def compute_smoke_rakes(meta: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "end": [-0.55, -0.58, 2.24],
             "n_points": 20,
         },
+        "rake_v2a_driver_inner": {
+            "label": "V2a: Driver Mid-Roof / Box Shoulder (Y=-0.30m)",
+            "start": [-0.55, -0.30, 0.14],
+            "end": [-0.55, -0.30, 2.26],
+            "n_points": 20,
+        },
         "rake_v3_centerline": {
             "label": "V3: Centerline (Ground → Hood → Box)",
             "start": [-0.55, 0.0, 0.12],
             "end": [-0.55, 0.0, 2.28],
             "n_points": 22,
+        },
+        "rake_v4a_pass_inner": {
+            "label": "V4a: Pass Mid-Roof / Box Shoulder (Y=+0.30m)",
+            "start": [-0.55, 0.30, 0.14],
+            "end": [-0.55, 0.30, 2.26],
+            "n_points": 20,
         },
         "rake_v4_pass_quarter": {
             "label": "V4: Pass 3/4 (Box Edge & Rack Rail)",
@@ -176,27 +188,33 @@ def compute_smoke_rakes(meta: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "end": [-0.55, 0.88, 2.22],
             "n_points": 18,
         },
-        # 3 Horizontal Cross-Car Smoke Rakes (Full Width)
+        # 5 Horizontal / Zone Smoke Rakes (Ground -> Grille -> Mid-Doors -> Rack Gaps -> Bed Vortex)
         "rake_h1_underbody": {
             "label": "H1: Underbody, Wheels & Nerf Bars (Z=0.28m)",
             "start": [-0.55, -1.08, 0.28],
             "end": [-0.55, 1.08, 0.28],
             "n_points": 20,
         },
+        "rake_h_grille": {
+            "label": "H2: Mid-Grille, Headlights & Lower Doors (Z=0.72m)",
+            "start": [-0.55, -1.08, 0.72],
+            "end": [-0.55, 1.08, 0.72],
+            "n_points": 22,
+        },
         "rake_h2_doors": {
-            "label": "H2: Mid-Doors, Mirrors & Bed (Z=1.08m)",
+            "label": "H3: Upper Doors, Mirrors & Bed Rail (Z=1.08m)",
             "start": [-0.55, -1.08, 1.08],
             "end": [-0.55, 1.08, 1.08],
             "n_points": 18,
         },
         "rake_h3_rack_gaps": {
-            "label": "H3: Under-Rack & Fairing Gap Zoom (Z=1.78m)",
+            "label": "H4: Under-Rack & Fairing Gap Zoom (Z=1.78m)",
             "start": [1.65, -0.66, 1.78],
             "end": [1.65, 0.66, 1.78],
             "n_points": 18,
         },
         "rake_h4_bed": {
-            "label": "H4: Pickup Bed Vortex & Vantech Wake (Z=1.45m)",
+            "label": "H5: Pickup Bed Vortex & Vantech Wake (Z=1.45m)",
             "start": [3.58, -0.76, 1.45],
             "end": [3.58, 0.76, 1.45],
             "n_points": 18,
@@ -388,6 +406,9 @@ functions
     rendered_slices: dict[str, dict[str, Any]] = {}
 
     if ms_time_dir:
+        # Load truck_surface.vtp ONCE in memory instead of 27 separate disk reads!
+        surf_mesh_ref = pv.read(str(surf_vtk_ref)) if (surf_vtk_ref and surf_vtk_ref.exists()) else None
+
         for sname, sinfo in slices.items():
             vtp = _find_surface_file(ms_time_dir, sname)
             if not vtp:
@@ -395,11 +416,26 @@ functions
             m = pv.read(str(vtp))
             if m.n_points < 3:
                 continue
+            m_tri = m.triangulate()
             is_horiz = sinfo["group"] == "horizontal"
             axis_h, axis_v = (0, 1) if is_horiz else (0, 2)
             xlim, ylim = (xlim_top, ylim_top) if is_horiz else (xlim_side, ylim_side)
             xlabel, ylabel = ("X [m]", "Y [m]") if is_horiz else ("X [m]", "Z [m]")
             files_map: dict[str, str] = {}
+
+            # Pre-slice white silhouette ONCE per plane and reuse across Velocity, Cp & Noise
+            outline_pts = None
+            if surf_mesh_ref is not None:
+                try:
+                    normal = [0.0, 0.0, 0.0]
+                    origin = [0.0, 0.0, 0.0]
+                    normal[sinfo["axis"]] = 1.0
+                    origin[sinfo["axis"]] = float(sinfo["val"])
+                    sl = surf_mesh_ref.slice(normal=normal, origin=origin)
+                    if sl.n_points > 0:
+                        outline_pts = sl.points[:, [axis_h, axis_v]]
+                except Exception:
+                    pass
 
             if "U" in m.array_names:
                 u_mag = np.linalg.norm(np.asarray(m["U"], dtype=np.float64), axis=1)
@@ -410,7 +446,7 @@ functions
                     "Velocity |U| [m/s]", "turbo", 0.0, speed_ms * 1.45,
                     slices_dir / fn, xlim=xlim, ylim=ylim,
                     xlabel=xlabel, ylabel=ylabel,
-                    outline_vtk=surf_vtk_ref, outline_slice_axis=sinfo["axis"], outline_slice_val=sinfo["val"],
+                    preloaded_mesh=m, preloaded_tri=m_tri, precomputed_outline_pts=outline_pts,
                 ):
                     files_map["u_mag"] = f"slices/{fn}"
 
@@ -423,7 +459,7 @@ functions
                     "Pressure Coeff Cp [-]", "RdBu_r", -0.75, 0.75,
                     slices_dir / fn, xlim=xlim, ylim=ylim,
                     xlabel=xlabel, ylabel=ylabel,
-                    outline_vtk=surf_vtk_ref, outline_slice_axis=sinfo["axis"], outline_slice_val=sinfo["val"],
+                    preloaded_mesh=m, preloaded_tri=m_tri, precomputed_outline_pts=outline_pts,
                 ):
                     files_map["cp"] = f"slices/{fn}"
 
@@ -441,7 +477,7 @@ functions
                     "Acoustic Power Level Lw [dB]", "inferno", vmin_db, vmax_db,
                     slices_dir / fn, xlim=xlim, ylim=ylim,
                     xlabel=xlabel, ylabel=ylabel,
-                    outline_vtk=surf_vtk_ref, outline_slice_axis=sinfo["axis"], outline_slice_val=sinfo["val"],
+                    preloaded_mesh=m, preloaded_tri=m_tri, precomputed_outline_pts=outline_pts,
                 ):
                     files_map["noise_db"] = f"slices/{fn}"
 

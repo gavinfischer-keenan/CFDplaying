@@ -5,6 +5,7 @@ import json
 import shutil
 import tempfile
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -190,6 +191,10 @@ def api_queue_batch(req: BatchQueueRequest) -> dict[str, Any]:
     return {"queued_count": len(queued), "runs": queued}
 
 
+_STL_CACHE: OrderedDict[tuple[Any, ...], bytes] = OrderedDict()
+_STL_CACHE_MAX = 16
+
+
 @app.get("/api/system/status")
 def system_status() -> dict[str, Any]:
     vm = psutil.virtual_memory()
@@ -200,7 +205,7 @@ def system_status() -> dict[str, Any]:
     active = [r for r in runs if r["status"] in ("queued", "meshing", "solving", "postprocessing")]
     return {
         "cpu_count": psutil.cpu_count(logical=True),
-        "cpu_percent": psutil.cpu_percent(interval=0.1),
+        "cpu_percent": psutil.cpu_percent(interval=None),
         "ram_total_gb": round(vm.total / (1024 ** 3), 1),
         "ram_used_gb": round(vm.used / (1024 ** 3), 1),
         "ram_percent": vm.percent,
@@ -401,12 +406,29 @@ def api_get_part_stl(
     if not transformed:
         return FileResponse(str(stl_path), media_type="application/octet-stream", filename=f"{part['slug']}.stl")
 
-    # Serve full-fidelity transformed STL (GZipMiddleware compresses it fast over LAN with zero geometry artifacts)
-    mesh = trimesh.load(str(stl_path), force="mesh")
+    # Serve full-fidelity transformed STL with bounded LRU cache (avoids re-parsing 1.4M-tri base truck on every Garage reload)
     tf = get_setting("base_transform")
     p_off = {"dx_in": dx_in, "dy_in": dy_in, "dz_in": dz_in, "dyaw_deg": dyaw_deg}
-    tmesh = apply_canonical_transform(mesh, tf, extra_yaw_deg=yaw_deg, part_offset=p_off)
-    data = tmesh.export(file_type="stl")
+    cache_key = (
+        part_id,
+        stl_path.stat().st_mtime,
+        json.dumps(tf, sort_keys=True),
+        round(yaw_deg, 3),
+        round(dx_in, 3),
+        round(dy_in, 3),
+        round(dz_in, 3),
+        round(dyaw_deg, 3),
+    )
+    data = _STL_CACHE.get(cache_key)
+    if data is not None:
+        _STL_CACHE.move_to_end(cache_key)
+    else:
+        mesh = trimesh.load(str(stl_path), force="mesh")
+        tmesh = apply_canonical_transform(mesh, tf, extra_yaw_deg=yaw_deg, part_offset=p_off)
+        data = tmesh.export(file_type="stl")
+        _STL_CACHE[cache_key] = data
+        while len(_STL_CACHE) > _STL_CACHE_MAX:
+            _STL_CACHE.popitem(last=False)
     return Response(content=data, media_type="application/octet-stream")
 
 
@@ -456,9 +478,27 @@ def api_preview_probes(req: ProbePreviewRequest) -> dict[str, Any]:
     }
 
 
+def _summarize_run_for_list(run: dict[str, Any]) -> dict[str, Any]:
+    """Strip heavy per-timestep / FFT spectrum arrays from /api/runs list polls (>90% smaller payloads)."""
+    m = run.get("metrics")
+    if not isinstance(m, dict) or not m:
+        return run
+    slim_m = {k: v for k, v in m.items() if k != "force_history"}
+    ac = slim_m.get("acoustics")
+    if isinstance(ac, dict) and ac.get("probes"):
+        slim_m["acoustics"] = {
+            **ac,
+            "probes": [
+                {k: v for k, v in pr.items() if k not in ("freqs_hz", "spl_db", "spl_dba", "third_octave")}
+                for pr in ac["probes"]
+            ],
+        }
+    return {**run, "metrics": slim_m}
+
+
 @app.get("/api/runs")
 def api_list_runs() -> list[dict[str, Any]]:
-    return list_runs()
+    return [_summarize_run_for_list(r) for r in list_runs()]
 
 
 @app.post("/api/runs")

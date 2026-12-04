@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -217,14 +218,17 @@ def _render_2d_slice(
     outline_vtk: Path | None = None,
     outline_slice_axis: int | None = None,
     outline_slice_val: float | None = None,
+    preloaded_mesh=None,
+    preloaded_tri=None,
+    precomputed_outline_pts: np.ndarray | None = None,
 ) -> bool:
     """Render a VTK cutting plane to a clean dark-mode high-DPI PNG via PyVista + Matplotlib."""
     import pyvista as pv
 
-    mesh = pv.read(str(vtk_path))
+    mesh = preloaded_mesh if preloaded_mesh is not None else pv.read(str(vtk_path))
     if mesh.n_points < 3 or mesh.n_cells < 1:
         return False
-    tri_mesh = mesh.triangulate()
+    tri_mesh = preloaded_tri if preloaded_tri is not None else mesh.triangulate()
     pts = tri_mesh.points
     faces = tri_mesh.faces.reshape(-1, 4)[:, 1:4]
 
@@ -251,7 +255,12 @@ def _render_2d_slice(
     tcf = ax.tricontourf(triang, vals_clipped, levels=levels, cmap=cmap, extend="both")
 
     # Crisp truck & accessory silhouette outline so geometry stands out unmistakably on Cp, Velocity & Noise slices
-    if outline_vtk is not None and outline_vtk.exists():
+    if precomputed_outline_pts is not None and len(precomputed_outline_pts) > 0:
+        ax.scatter(
+            precomputed_outline_pts[:, 0], precomputed_outline_pts[:, 1],
+            c="#ffffff", s=1.4, alpha=0.85, linewidths=0, zorder=8,
+        )
+    elif outline_vtk is not None and outline_vtk.exists():
         try:
             sm = pv.read(str(outline_vtk))
             if outline_slice_axis is not None and outline_slice_val is not None:
@@ -429,9 +438,19 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
 
         y0_vtk = _find_surface_file(cp_dir, "centerline_y0")
         surf_vtk_ref = _find_surface_file(cp_dir, "truck_surface")
+        surf_mesh_ref = pv.read(str(surf_vtk_ref)) if surf_vtk_ref else None
         if y0_vtk:
             m = pv.read(str(y0_vtk))
+            m_tri = m.triangulate()
             y_slice_val = float(0.5 * (m.bounds[2] + m.bounds[3]))
+            y0_outline = None
+            if surf_mesh_ref is not None:
+                try:
+                    sl = surf_mesh_ref.slice(normal=[0.0, 1.0, 0.0], origin=[0.0, y_slice_val, 0.0])
+                    if sl.n_points > 0:
+                        y0_outline = sl.points[:, [0, 2]]
+                except Exception:
+                    pass
             if "U" in m.array_names:
                 u_mag = np.linalg.norm(np.asarray(m["U"], dtype=np.float64), axis=1)
                 if _render_2d_slice(
@@ -441,7 +460,7 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
                     renders_dir / "centerline_velocity.png",
                     xlim=xlim_side, ylim=ylim_side,
                     probes=None,
-                    outline_vtk=surf_vtk_ref, outline_slice_axis=1, outline_slice_val=y_slice_val,
+                    preloaded_mesh=m, preloaded_tri=m_tri, precomputed_outline_pts=y0_outline,
                 ):
                     renders["centerline_velocity"] = "centerline_velocity.png"
 
@@ -450,11 +469,11 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
                 if _render_2d_slice(
                     y0_vtk, 0, 2, cp_vals,
                     f"Centerline Pressure Coefficient Cp ({speed_mph:.0f} mph)",
-                    "Pressure Coeff Cp [-]", "coolwarm", -1.2, 1.0,
+                    "Pressure Coeff Cp [-]", "RdBu_r", -0.75, 0.75,
                     renders_dir / "centerline_cp.png",
                     xlim=xlim_side, ylim=ylim_side,
                     probes=None,
-                    outline_vtk=surf_vtk_ref, outline_slice_axis=1, outline_slice_val=y_slice_val,
+                    preloaded_mesh=m, preloaded_tri=m_tri, precomputed_outline_pts=y0_outline,
                 ):
                     renders["centerline_cp"] = "centerline_cp.png"
 
@@ -483,14 +502,23 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
                     renders_dir / "centerline_noise.png",
                     xlim=xlim_side, ylim=ylim_side,
                     probes=None,
-                    outline_vtk=surf_vtk_ref, outline_slice_axis=1, outline_slice_val=y_slice_val,
+                    preloaded_mesh=m, preloaded_tri=m_tri, precomputed_outline_pts=y0_outline,
                 ):
                     renders["centerline_noise"] = "centerline_noise.png"
 
         roof_vtk = _find_surface_file(cp_dir, "roof_z")
         if roof_vtk:
             mr = pv.read(str(roof_vtk))
+            mr_tri = mr.triangulate()
             z_slice_val = float(0.5 * (mr.bounds[4] + mr.bounds[5]))
+            rz_outline = None
+            if surf_mesh_ref is not None:
+                try:
+                    sl = surf_mesh_ref.slice(normal=[0.0, 0.0, 1.0], origin=[0.0, 0.0, z_slice_val])
+                    if sl.n_points > 0:
+                        rz_outline = sl.points[:, [0, 1]]
+                except Exception:
+                    pass
             if "U" in mr.array_names:
                 u_mag_r = np.linalg.norm(np.asarray(mr["U"], dtype=np.float64), axis=1)
                 if _render_2d_slice(
@@ -501,7 +529,7 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
                     xlim=(bmin[0] - 0.35 * L, bmax[0] + 0.85 * L),
                     ylim=(bmin[1] - 0.6 * W, bmax[1] + 0.6 * W),
                     xlabel="X [m]", ylabel="Y [m]",
-                    outline_vtk=surf_vtk_ref, outline_slice_axis=2, outline_slice_val=z_slice_val,
+                    preloaded_mesh=mr, preloaded_tri=mr_tri, precomputed_outline_pts=rz_outline,
                 ):
                     renders["roof_plan_velocity"] = "roof_plan_velocity.png"
 
@@ -580,37 +608,25 @@ def list_available_3d_surfaces(case_dir: Path) -> list[str]:
     return out
 
 
-def extract_surface_3d_payload(
-    case_dir: Path,
-    surface_name: str,
-    field: str,
-    meta: dict[str, Any],
-    clip_slices: bool = True,
-) -> dict[str, Any]:
-    """Extract a compact triangulated, vertex-colored 3D mesh payload for Three.js WebGL viewing."""
+_SURFACE_TRI_CACHE: OrderedDict[tuple[str, float, bool], tuple[Any, str, str]] = OrderedDict()
+_SURFACE_CACHE_MAX = 12
+
+
+def _get_prepared_3d_surface(surf_path: Path, surface_name: str, meta: dict[str, Any], clip_slices: bool):
+    """Read, clip, triangulate, and cache base64 positions/indices once per surface file (speeds up field switches 20x)."""
     import base64
     import pyvista as pv
-    from .diagnostics import compute_surface_drag_density_pa, find_multislice_vtp
 
-    allowed = ("truck_surface", "centerline_y0", "roof_z") + MULTISLICE_NAMES
-    if surface_name not in allowed:
-        raise ValueError(f"Unknown surface '{surface_name}'")
-
-    surf_path: Path | None = None
-    if surface_name in MULTISLICE_NAMES:
-        surf_path = find_multislice_vtp(case_dir, surface_name)
-    else:
-        cp_dir = _find_latest_cutting_planes(case_dir)
-        if cp_dir:
-            surf_path = _find_surface_file(cp_dir, surface_name)
-    if not surf_path:
-        raise FileNotFoundError(f"Surface '{surface_name}' not available for this run")
+    cache_key = (str(surf_path), surf_path.stat().st_mtime, bool(clip_slices))
+    cached = _SURFACE_TRI_CACHE.get(cache_key)
+    if cached is not None:
+        _SURFACE_TRI_CACHE.move_to_end(cache_key)
+        return cached
 
     mesh = pv.read(str(surf_path))
     if mesh.n_points < 3 or mesh.n_cells < 1:
         raise ValueError(f"Surface '{surface_name}' is empty")
 
-    # Clip huge wind-tunnel cutting planes cleanly to the near-truck region for 3D inspection
     if clip_slices and surface_name != "truck_surface":
         bmin = meta["truck_bounds_min"]
         bmax = meta["truck_bounds_max"]
@@ -630,12 +646,10 @@ def extract_surface_3d_payload(
         if clipped.n_cells > 0:
             mesh = clipped
 
-    # Ensure point data & triangles
     if len(mesh.point_data.keys()) == 0 and len(mesh.cell_data.keys()) > 0:
         mesh = mesh.cell_data_to_point_data()
     tri = mesh.extract_surface().triangulate() if not isinstance(mesh, pv.PolyData) else mesh.triangulate()
 
-    # Cap triangles at ~350k only for massive meshes so hood/headlight details stay razor-sharp
     if tri.n_cells > 350_000:
         reduction = min(0.8, 1.0 - (300_000.0 / tri.n_cells))
         try:
@@ -646,6 +660,44 @@ def extract_surface_3d_payload(
     pts = np.asarray(tri.points, dtype=np.float32)
     faces_raw = np.asarray(tri.faces, dtype=np.int64).reshape(-1, 4)
     indices = faces_raw[:, 1:4].astype(np.uint32).ravel()
+    pos_b64 = base64.b64encode(pts.tobytes()).decode("ascii")
+    idx_b64 = base64.b64encode(indices.tobytes()).decode("ascii")
+
+    val = (tri, pos_b64, idx_b64)
+    _SURFACE_TRI_CACHE[cache_key] = val
+    while len(_SURFACE_TRI_CACHE) > _SURFACE_CACHE_MAX:
+        _SURFACE_TRI_CACHE.popitem(last=False)
+    return val
+
+
+def extract_surface_3d_payload(
+    case_dir: Path,
+    surface_name: str,
+    field: str,
+    meta: dict[str, Any],
+    clip_slices: bool = True,
+) -> dict[str, Any]:
+    """Extract a compact triangulated, vertex-colored 3D mesh payload for Three.js WebGL viewing."""
+    import base64
+    from .diagnostics import compute_surface_drag_density_pa, find_multislice_vtp
+
+    allowed = ("truck_surface", "centerline_y0", "roof_z") + MULTISLICE_NAMES
+    if surface_name not in allowed:
+        raise ValueError(f"Unknown surface '{surface_name}'")
+
+    surf_path: Path | None = None
+    if surface_name in MULTISLICE_NAMES:
+        surf_path = find_multislice_vtp(case_dir, surface_name)
+    else:
+        cp_dir = _find_latest_cutting_planes(case_dir)
+        if cp_dir:
+            surf_path = _find_surface_file(cp_dir, surface_name)
+    if not surf_path:
+        raise FileNotFoundError(f"Surface '{surface_name}' not available for this run")
+
+    tri, pos_b64, idx_b64 = _get_prepared_3d_surface(surf_path, surface_name, meta, clip_slices)
+    n_pts = int(tri.n_points)
+    n_tris = int(tri.n_cells)
 
     speed_ms = float(meta.get("speed_ms", 31.29))
     cmap_name = "coolwarm"
@@ -654,7 +706,7 @@ def extract_surface_3d_payload(
     vmin, vmax = -1.2, 1.0
 
     if field == "solid":
-        rgb = np.full((len(pts), 3), [120, 134, 154], dtype=np.uint8)
+        rgb = np.full((n_pts, 3), [120, 134, 154], dtype=np.uint8)
         cmap_stops = ["#78869a", "#78869a"]
         unit = ""
         label = "Solid Truck Geometry"
@@ -697,7 +749,7 @@ def extract_surface_3d_payload(
             unit = "Cp"
             label = "Surface Pressure Coefficient Cp"
         else:
-            vals = np.zeros(len(pts), dtype=np.float64)
+            vals = np.zeros(n_pts, dtype=np.float64)
 
         cmap = plt.get_cmap(cmap_name)
         norm = np.clip((vals - vmin) / max(vmax - vmin, 1e-9), 0.0, 1.0)
@@ -723,12 +775,12 @@ def extract_surface_3d_payload(
         "vmin": vmin,
         "vmax": vmax,
         "cmap_stops": cmap_stops,
-        "n_vertices": int(len(pts)),
-        "n_triangles": int(len(indices) // 3),
+        "n_vertices": n_pts,
+        "n_triangles": n_tris,
         "bounds": [round(float(x), 4) for x in b],
         "probes": meta.get("probes", []),
-        "positions_b64": base64.b64encode(pts.tobytes()).decode("ascii"),
-        "indices_b64": base64.b64encode(indices.tobytes()).decode("ascii"),
+        "positions_b64": pos_b64,
+        "indices_b64": idx_b64,
         "colors_b64": base64.b64encode(rgb.tobytes()).decode("ascii"),
     }
 

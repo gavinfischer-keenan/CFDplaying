@@ -17,9 +17,8 @@ const state = {
   activeResultRun: null,
   activeResultSurfaces: [],
   activeDiagnostics: null,
-  mriField: 'u_mag',
-  mriZKey: 'z1_roof',
-  mriYKey: 'y3_centerline',
+  lastRunsSig: '',
+  lastCompletedSig: '',
   lightboxItems: [],
   lightboxIndex: 0,
 };
@@ -168,6 +167,7 @@ const v3d = {
   wakeCache: new Map(),
   lastBounds: null,
   active: false,
+  renderSeq: 0,
 };
 
 function decodeB64ToBytes(b64) {
@@ -284,6 +284,9 @@ async function fetchV3DSurface(runId, surfaceName, field) {
   if (v3d.cache.has(key)) return v3d.cache.get(key);
   const data = await api(`/api/runs/${runId}/field3d/${surfaceName}?field=${encodeURIComponent(field)}&clip=true`);
   v3d.cache.set(key, data);
+  if (v3d.cache.size > 24) {
+    v3d.cache.delete(v3d.cache.keys().next().value);
+  }
   return data;
 }
 
@@ -361,6 +364,7 @@ function buildMeshFromPayload(payload, { flatLit = false, opacity = 1.0, wirefra
 
 async function refreshViewer3DScene() {
   if (!v3d.runId || !v3d.initialized) return;
+  const seq = ++v3d.renderSeq;
   const statusEl = el('v3d-status');
   statusEl.textContent = 'Loading 3D CFD surfaces...';
 
@@ -420,6 +424,7 @@ async function refreshViewer3DScene() {
         }
       })
     );
+    if (seq !== v3d.renderSeq) return;
 
     for (const item of payloads) {
       if (!item) continue;
@@ -558,7 +563,7 @@ async function open3DViewer(runId, runName, opts = {}) {
   el('v3d-z-slice').value = opts.zSlice ?? (opts.showRoof ? 'z1_roof' : '');
   el('v3d-chk-wake').checked = opts.showWake ?? false;
   el('v3d-chk-hotspots').checked = opts.showHotspots ?? false;
-  el('v3d-chk-probes').checked = opts.showProbes ?? (el('v3d-field').value === 'noise_db');
+  el('v3d-chk-probes').checked = opts.showProbes ?? false;
   el('v3d-chk-wire').checked = false;
 
   const initRakes = new Set(opts.rakes || []);
@@ -684,6 +689,8 @@ function initThree() {
 
   function animate() {
     requestAnimationFrame(animate);
+    // Pause Garage WebGL rendering when on another tab, minimized, or inside 3D Field modal
+    if (document.hidden || v3d.active || !el('tab-garage')?.classList.contains('active')) return;
     controls.update();
     renderer.render(scene, camera);
   }
@@ -1037,10 +1044,19 @@ function updateRunPartsChips() {
 }
 
 // ---------- Runs & Live Telemetry ----------
-async function loadRuns() {
-  state.runs = await api('/api/runs');
-  renderRunsList();
-  populateResultSelectors();
+async function loadRuns(force = false) {
+  const runs = await api('/api/runs');
+  const runsSig = runs.map(r => `${r.id}:${r.status}:${r.progress_pct}:${r.stage_message}`).join('|');
+  const compSig = runs.filter(r => r.status === 'completed').map(r => `${r.id}:${r.metrics?.cd ?? ''}`).join('|');
+  state.runs = runs;
+  if (force || runsSig !== state.lastRunsSig) {
+    state.lastRunsSig = runsSig;
+    renderRunsList();
+  }
+  if (force || compSig !== state.lastCompletedSig) {
+    state.lastCompletedSig = compSig;
+    populateResultSelectors();
+  }
 }
 
 function renderRunsList() {
@@ -2293,35 +2309,7 @@ function bindEvents() {
     }
   });
 
-  // Resize convergence plot when expanded
-  el('res-conv-details')?.addEventListener('toggle', (e) => {
-    if (e.target.open) setTimeout(() => Plotly.Plots.resize('res-cd-chart'), 50);
-  });
-
-  // Solution Hunter diagnostics extraction
-  el('btn-gen-diagnostics')?.addEventListener('click', async () => {
-    const run = state.activeResultRun;
-    if (!run) return;
-    const st = el('hunter-status');
-    st.className = 'status-msg';
-    st.textContent = 'Extracting 9 slices + 3D streamers + Solution Hunter (~15 sec)...';
-    el('btn-gen-diagnostics').disabled = true;
-    try {
-      const diag = await api(`/api/runs/${run.id}/diagnostics/generate`, { method: 'POST' });
-      state.activeDiagnostics = diag;
-      const s3d = await api(`/api/runs/${run.id}/field3d/surfaces`);
-      state.activeResultSurfaces = s3d.surfaces || [];
-      renderSolutionHunter(run, diag);
-      renderCleanVisualSquares(run, run.metrics || {}, diag, state.activeResultSurfaces);
-      st.textContent = '9-Slice views & 3D streamers ready! Click Side Views or Top-Down Views above.';
-    } catch (err) {
-      st.className = 'status-msg err';
-      st.textContent = err.message;
-    } finally {
-      el('btn-gen-diagnostics').disabled = false;
-    }
-  });
-
+  // Solution Hunter 3D focus shortcut
   el('btn-hunter-3d')?.addEventListener('click', () => {
     if (!state.activeResultRun) return;
     open3DViewer(state.activeResultRun.id, state.activeResultRun.name, {
@@ -2358,6 +2346,10 @@ function bindEvents() {
   });
   el('v3d-rakes-vert')?.addEventListener('click', () => {
     document.querySelectorAll('.v3d-rake-chk').forEach(c => { c.checked = c.value.startsWith('rake_v'); });
+    refreshViewer3DScene();
+  });
+  el('v3d-rakes-horiz')?.addEventListener('click', () => {
+    document.querySelectorAll('.v3d-rake-chk').forEach(c => { c.checked = c.value.startsWith('rake_h'); });
     refreshViewer3DScene();
   });
   el('v3d-rakes-none')?.addEventListener('click', () => {
@@ -2415,8 +2407,9 @@ async function boot() {
   await loadRuns();
   refreshLiveTelemetry();
 
-  // Periodic polling for live status & active solver telemetry
+  // Periodic polling for live status & active solver telemetry (paused when tab is backgrounded)
   setInterval(async () => {
+    if (document.hidden) return;
     await loadSystem();
     await loadRuns();
     if (state.runs.some(r => ['queued', 'meshing', 'solving', 'postprocessing'].includes(r.status))) {

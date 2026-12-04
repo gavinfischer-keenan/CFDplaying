@@ -41,8 +41,8 @@ class CFDJobRunner:
         if self._started:
             return
         self._started = True
-        # Re-queue any jobs that were left queued before restart; mark interrupted running jobs failed
-        for r in list_runs():
+        # Re-queue in FIFO order (list_runs returns newest-first); mark interrupted running jobs failed
+        for r in reversed(list_runs()):
             if r["status"] == "queued":
                 self._queue.put(r["id"])
             elif r["status"] in ("meshing", "solving", "postprocessing"):
@@ -333,8 +333,9 @@ class CFDJobRunner:
             try:
                 update_run(run_id, progress_pct=96.0, stage_message="Extracting 9-slice MRI stack, 3D streamers & Solution Hunter")
                 run_zero_recompute_diagnostics(case_dir, meta)
-            except Exception:
-                pass
+            except Exception as diag_exc:
+                with (case_dir / "run.log").open("a", encoding="utf-8") as mf:
+                    mf.write(f"\n[diagnostics warning] {diag_exc}\n")
 
             update_run(
                 run_id,

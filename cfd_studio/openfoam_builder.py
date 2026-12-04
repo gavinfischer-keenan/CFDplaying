@@ -203,14 +203,22 @@ def build_openfoam_case(
     part_entries: list[dict[str, Any]] = []
 
     part_offsets = run_config.get("part_offsets") or {}
-    for part in parts:
+    # Load & transform base parts first so crosswind yaw rotates ALL mods rigidly around the base truck's X center
+    ordered_parts = sorted(parts, key=lambda p: 0 if p["role"] == "base" else 1)
+    shared_yaw_pivot_x: float | None = None
+    for part in ordered_parts:
         raw_mesh = trimesh.load(part["stl_path"], force="mesh")
         if isinstance(raw_mesh, trimesh.Scene):
             raw_mesh = trimesh.util.concatenate(
                 [g for g in raw_mesh.geometry.values() if isinstance(g, trimesh.Trimesh)]
             )
         p_off = part_offsets.get(part["id"])
-        tmesh = apply_canonical_transform(raw_mesh, base_transform, extra_yaw_deg=yaw_deg, part_offset=p_off)
+        if shared_yaw_pivot_x is None:
+            m_no_yaw = apply_canonical_transform(raw_mesh, base_transform, extra_yaw_deg=0.0, part_offset=p_off)
+            shared_yaw_pivot_x = float(m_no_yaw.bounds.mean(axis=0)[0])
+        tmesh = apply_canonical_transform(
+            raw_mesh, base_transform, extra_yaw_deg=yaw_deg, part_offset=p_off, yaw_pivot_x=shared_yaw_pivot_x
+        )
         slug = part["slug"]
         out_stl = tri_dir / f"{slug}.stl"
         export_ascii_stl_named(tmesh, slug, out_stl)
