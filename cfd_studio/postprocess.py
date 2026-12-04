@@ -613,12 +613,18 @@ def extract_surface_3d_payload(
         label = "Solid Truck Geometry"
         vmin, vmax = 0.0, 1.0
     else:
-        if field == "u_mag" and "U" in tri.point_data:
-            vals = np.linalg.norm(np.asarray(tri.point_data["U"], dtype=np.float64), axis=1)
+        if field == "u_mag" and ("U" in tri.point_data or "p" in tri.point_data):
+            if surface_name == "truck_surface" and "p" in tri.point_data:
+                # On a noSlip wall U=0; compute outer boundary-layer edge speed U_edge = U_inf * sqrt(max(0, 1 - Cp))
+                cp_arr = np.asarray(tri.point_data["p"], dtype=np.float64) / max(0.5 * speed_ms ** 2, 1e-6)
+                vals = speed_ms * np.sqrt(np.clip(1.0 - cp_arr, 0.0, 2.5))
+                label = "Near-Surface Flow Speed |U_edge|"
+            else:
+                vals = np.linalg.norm(np.asarray(tri.point_data["U"], dtype=np.float64), axis=1)
+                label = "Velocity Magnitude |U|"
             cmap_name = "turbo"
             vmin, vmax = 0.0, round(speed_ms * 1.45, 2)
             unit = "m/s"
-            label = "Velocity Magnitude |U|"
         elif field == "noise_db" and "k" in tri.point_data and "omega" in tri.point_data:
             vals = compute_proudman_acoustic_power_db(
                 np.asarray(tri.point_data["k"], dtype=np.float64),

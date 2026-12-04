@@ -253,15 +253,25 @@ async function refreshViewer3DScene() {
   try {
     const tasks = [];
     if (showTruck) {
-      // On the truck wall, velocity is no-slip (0), so default truck surface to Cp unless user requests noise_db or solid
-      const truckField = solidTruck ? 'solid' : (field === 'u_mag' ? 'cp' : field);
+      const truckField = solidTruck ? 'solid' : field;
       tasks.push({ name: 'truck_surface', field: truckField, isSlice: false });
     }
     if (showY0) tasks.push({ name: 'centerline_y0', field, isSlice: true });
     if (showRoof) tasks.push({ name: 'roof_z', field, isSlice: true });
 
     const payloads = await Promise.all(
-      tasks.map(t => fetchV3DSurface(v3d.runId, t.name, t.field).then(p => ({ ...t, payload: p })).catch(() => null))
+      tasks.map(async t => {
+        try {
+          let p = await fetchV3DSurface(v3d.runId, t.name, t.field);
+          // Graceful fallback if backend hasn't reloaded |U_edge| yet while a long CFD run is active
+          if (t.name === 'truck_surface' && t.field === 'u_mag' && p.label === 'Velocity Magnitude |U|') {
+            p = await fetchV3DSurface(v3d.runId, t.name, 'solid');
+          }
+          return { ...t, payload: p };
+        } catch (_) {
+          return null;
+        }
+      })
     );
 
     for (const item of payloads) {
@@ -1718,7 +1728,14 @@ function bindEvents() {
   el('viewer3d-modal').addEventListener('click', (e) => {
     if (e.target === el('viewer3d-modal')) close3DViewer();
   });
-  for (const id of ['v3d-field', 'v3d-chk-truck', 'v3d-chk-truck-solid', 'v3d-chk-y0', 'v3d-chk-roof', 'v3d-chk-probes', 'v3d-chk-wire', 'v3d-opacity']) {
+  el('v3d-field').addEventListener('change', () => {
+    // When switching to Velocity |U|, auto-enable Centerline Slice if no flow slices are visible yet
+    if (el('v3d-field').value === 'u_mag' && !el('v3d-chk-y0').checked && !el('v3d-chk-roof').checked) {
+      el('v3d-chk-y0').checked = true;
+    }
+    refreshViewer3DScene();
+  });
+  for (const id of ['v3d-chk-truck', 'v3d-chk-truck-solid', 'v3d-chk-y0', 'v3d-chk-roof', 'v3d-chk-probes', 'v3d-chk-wire', 'v3d-opacity']) {
     el(id).addEventListener('change', refreshViewer3DScene);
   }
   document.querySelectorAll('[data-v3d-cam]').forEach(btn => {
