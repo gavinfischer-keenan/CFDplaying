@@ -217,6 +217,128 @@ def apply_stance_to_base_mesh(
     return combined
 
 
+def apply_stance_to_base_split(
+    stl_path: Path,
+    transform: dict[str, Any],
+    stance: dict[str, Any] | None,
+    extra_yaw_deg: float = 0.0,
+    part_offset: dict[str, Any] | None = None,
+    yaw_pivot_x: float | None = None,
+) -> tuple[trimesh.Trimesh, trimesh.Trimesh | None, trimesh.Trimesh | None, dict[str, Any] | None]:
+    """Return (body_mesh, wheels_front_mesh, wheels_rear_mesh, wheel_kinematics) for OpenFOAM rotatingWallVelocity.
+    Falls back cleanly to (combined_mesh, None, None, None) if split stance assets aren't present for this base truck.
+    """
+    st = normalize_stance(stance)
+    assets = _load_stance_assets(stl_path.parent)
+    if assets is None:
+        m = apply_stance_to_base_mesh(
+            stl_path, transform, st, extra_yaw_deg=extra_yaw_deg, part_offset=part_offset, yaw_pivot_x=yaw_pivot_x
+        )
+        return m, None, None, None
+
+    raw_body, raw_rims, raw_tires, meta = assets
+    body_c = apply_canonical_transform(raw_body, transform, extra_yaw_deg=0.0)
+    rims_c = apply_canonical_transform(raw_rims, transform, extra_yaw_deg=0.0)
+    tires_c = apply_canonical_transform(raw_tires, transform, extra_yaw_deg=0.0)
+
+    tire_meta = meta.get("tires") or []
+    tire_preset = TIRE_PRESETS[st["tire_size"]]
+    stock_od = float(meta.get("stock_tire_od_in", 29.6))
+    stock_w = float(meta.get("stock_tire_width_mm", 245.0))
+    r_bead = float(meta.get("rim_bead_radius_m", 0.242))
+    r_stock = 0.5 * (float(tire_meta[0]["z_max"]) - float(tire_meta[0]["z_min"])) if tire_meta else 0.379
+    od_ratio = float(tire_preset["od_in"]) / stock_od
+    w_ratio = float(tire_preset["width_mm"]) / stock_w
+    r_target = r_stock * od_ratio
+    dz_tire = r_target - r_stock
+    dz_body = float(st["lift_in"]) * 0.0254 + dz_tire
+
+    if abs(dz_body) > 1e-6:
+        body_c.apply_translation([0.0, 0.0, dz_body])
+    if abs(dz_tire) > 1e-6:
+        rims_c.apply_translation([0.0, 0.0, dz_tire])
+
+    if abs(od_ratio - 1.0) > 1e-5 or abs(w_ratio - 1.0) > 1e-5 or abs(dz_tire) > 1e-6:
+        verts = tires_c.vertices.copy()
+        for tm_info in tire_meta:
+            cx, cy, cz = float(tm_info["cx"]), float(tm_info["cy"]), float(tm_info["cz"])
+            mask = (np.abs(verts[:, 0] - cx) < 0.55) & (np.sign(verts[:, 1]) == np.sign(cy))
+            vx = verts[mask, 0] - cx
+            vy = verts[mask, 1]
+            vz = verts[mask, 2] - cz
+            if abs(od_ratio - 1.0) > 1e-5:
+                rad = np.hypot(vx, vz)
+                outside = rad > r_bead
+                if np.any(outside):
+                    frac = np.clip((rad[outside] - r_bead) / max(r_stock - r_bead, 1e-4), 0.0, 1.5)
+                    r_new = r_bead + frac * (r_target - r_bead)
+                    scale_r = r_new / np.maximum(rad[outside], 1e-6)
+                    vx[outside] *= scale_r
+                    vz[outside] *= scale_r
+            if abs(w_ratio - 1.0) > 1e-5:
+                y_anchor = float(tm_info["y_min"]) if cy > 0 else float(tm_info["y_max"])
+                y_shift_in = 0.20 * (w_ratio - 1.0) * float(tm_info["width"])
+                if cy > 0:
+                    vy = (y_anchor - y_shift_in) + (vy - y_anchor) * w_ratio
+                else:
+                    vy = (y_anchor + y_shift_in) + (vy - y_anchor) * w_ratio
+            verts[mask, 0] = cx + vx
+            verts[mask, 1] = vy
+            verts[mask, 2] = cz + vz + dz_tire
+        tires_c.vertices = verts
+
+    # Combine rims + tires and split into front vs rear axle meshes by X midpoint
+    all_wheels = trimesh.util.concatenate([rims_c, tires_c])
+    xs = sorted(float(t["cx"]) for t in tire_meta)
+    x_front = 0.5 * (xs[0] + xs[1]) if len(xs) >= 2 else 0.9684
+    x_rear = 0.5 * (xs[-2] + xs[-1]) if len(xs) >= 4 else 4.1293
+    x_mid = 0.5 * (x_front + x_rear)
+    cz_hub = (float(tire_meta[0]["cz"]) if tire_meta else 0.369) + dz_tire
+
+    face_cx = all_wheels.vertices[all_wheels.faces][:, :, 0].mean(axis=1)
+    front_faces = all_wheels.faces[face_cx < x_mid]
+    rear_faces = all_wheels.faces[face_cx >= x_mid]
+    w_front = trimesh.Trimesh(vertices=all_wheels.vertices.copy(), faces=front_faces, process=False)
+    w_front.remove_unreferenced_vertices()
+    w_rear = trimesh.Trimesh(vertices=all_wheels.vertices.copy(), faces=rear_faces, process=False)
+    w_rear.remove_unreferenced_vertices()
+
+    # Apply optional part_offset and crosswind yaw identically to body, wheels, and axle kinematics
+    origin_front = np.array([x_front, 0.0, cz_hub, 1.0], dtype=np.float64)
+    origin_rear = np.array([x_rear, 0.0, cz_hub, 1.0], dtype=np.float64)
+    # Local -Y axis gives v = omega x r = (+U, 0, 0) at bottom of tire (r = [0, 0, -R])!
+    spin_axis = np.array([0.0, -1.0, 0.0], dtype=np.float64)
+
+    if part_offset:
+        body_c = apply_part_offset(body_c, part_offset)
+        w_front = apply_part_offset(w_front, part_offset)
+        w_rear = apply_part_offset(w_rear, part_offset)
+        origin_front[0] += float(part_offset.get("dx_in", 0.0)) * 0.0254
+        origin_front[1] += float(part_offset.get("dy_in", 0.0)) * 0.0254
+        origin_front[2] += float(part_offset.get("dz_in", 0.0)) * 0.0254
+        origin_rear[0] += float(part_offset.get("dx_in", 0.0)) * 0.0254
+        origin_rear[1] += float(part_offset.get("dy_in", 0.0)) * 0.0254
+        origin_rear[2] += float(part_offset.get("dz_in", 0.0)) * 0.0254
+
+    if abs(extra_yaw_deg) > 1e-4:
+        px = float(yaw_pivot_x) if yaw_pivot_x is not None else float(body_c.bounds.mean(axis=0)[0])
+        R = trimesh.transformations.rotation_matrix(math.radians(extra_yaw_deg), [0, 0, 1], point=[px, 0.0, 0.0])
+        body_c.apply_transform(R)
+        w_front.apply_transform(R)
+        w_rear.apply_transform(R)
+        origin_front = R @ origin_front
+        origin_rear = R @ origin_rear
+        spin_axis = (R[:3, :3] @ spin_axis)
+
+    kin = {
+        "front_origin": [round(float(v), 5) for v in origin_front[:3]],
+        "rear_origin": [round(float(v), 5) for v in origin_rear[:3]],
+        "axis": [round(float(v), 6) for v in spin_axis],
+        "tire_radius_m": round(float(r_target), 5),
+    }
+    return body_c, w_front, w_rear, kin
+
+
 def slugify(name: str) -> str:
     s = re.sub(r"[^a-zA-Z0-9]+", "_", name.strip().lower()).strip("_")
     if not s or s[0].isdigit():

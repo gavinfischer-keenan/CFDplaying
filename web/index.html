@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TruckCFD Studio — Aero &amp; Aeroacoustics Workbench</title>
-  <link rel="stylesheet" href="/styles.css?v=3" />
+  <link rel="stylesheet" href="/styles.css?v=4" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
   <script type="importmap">
     {
@@ -30,6 +30,7 @@
       <button class="nav-btn" data-tab="tunnel">2. Wind Tunnel Runner</button>
       <button class="nav-btn" data-tab="results">3. Results &amp; Acoustics</button>
       <button class="nav-btn" data-tab="compare">4. Batch &amp; Multi-Compare</button>
+      <button class="nav-btn" data-tab="stability">5. Weight &amp; Balance / Tip-Over</button>
     </nav>
 
     <div class="sys-pills" id="sys-pills">
@@ -260,6 +261,11 @@
                 <input type="number" id="run-cores" value="16" min="2" max="24" step="2" />
               </label>
             </div>
+
+            <label class="inline-check" style="margin:2px 0 10px;">
+              <input type="checkbox" id="run-rotating-wheels" />
+              <span><strong>Spinning Wheels + Moving Road</strong> (OEM rotatingWallVelocity · auto-ON for ULTIMATE)</span>
+            </label>
 
             <details class="advanced-box">
               <summary>Advanced Solver Overrides (Optional)</summary>
@@ -495,6 +501,116 @@
         </div>
       </div>
     </section>
+
+    <!-- TAB 5: WEIGHT & BALANCE / TIP-OVER & CROSSWIND STABILITY -->
+    <section class="tab-panel" id="tab-stability">
+      <div class="split-stability">
+        <aside class="sidebar">
+          <div class="card">
+            <div class="card-header">
+              <h3>Aircraft-Style Load Sheet</h3>
+              <span id="wb-stance-badge" class="badge badge-cyan">Stock</span>
+            </div>
+            <p class="tiny-help" style="margin-top:0;margin-bottom:10px;">
+              Computes live <strong>3D CG</strong>, <strong>Front/Rear &amp; L/R Axle Loads</strong>, <strong>Trail Off-Camber Tip-Over Angle</strong>, and <strong>Highway Crosswind Gust Rollover Envelopes</strong> for your currently mounted Garage build.
+            </p>
+            <label class="field">
+              <span>Optional: Couple Solved CFD Run (Lift Cl &amp; Side Cs)</span>
+              <select id="wb-cfd-run">
+                <option value="">Use 3D Geometry + SAE Bluff-Body Model (Instant)</option>
+              </select>
+            </label>
+
+            <div class="row-2">
+              <label class="field">
+                <span>Truck Curb Weight [lbs]</span>
+                <input type="number" id="wb-curb" value="4480" min="3000" max="6000" step="10" />
+              </label>
+              <label class="field">
+                <span>Driver [lbs] (Left Seat)</span>
+                <input type="number" id="wb-driver" value="185" min="0" max="400" step="5" />
+              </label>
+            </div>
+            <div class="row-2">
+              <label class="field">
+                <span>Front Passenger [lbs]</span>
+                <input type="number" id="wb-fpass" value="0" min="0" max="400" step="5" />
+              </label>
+              <label class="field">
+                <span>Rear Passengers [lbs]</span>
+                <input type="number" id="wb-rpass" value="0" min="0" max="800" step="10" />
+              </label>
+            </div>
+            <div class="row-2">
+              <label class="field">
+                <span>Bed Cargo / Cooler [lbs]</span>
+                <input type="number" id="wb-bed-cargo" value="0" min="0" max="1500" step="10" />
+              </label>
+              <label class="field">
+                <span>Roof Box / Overhead Cargo [lbs]</span>
+                <input type="number" id="wb-roof-cargo" value="0" min="0" max="400" step="5" />
+              </label>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn-primary" id="btn-wb-recalc">Recalculate W&amp;B</button>
+              <button type="button" class="btn-secondary" id="btn-wb-save-weights">Save Accessory Weights</button>
+            </div>
+            <div id="wb-save-msg" class="status-msg"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Mounted Accessory Weights</h3>
+              <span class="hint">Edit lbs · auto-uses 3D STL CG</span>
+            </div>
+            <div id="wb-items-table" class="wb-items-list">
+              <div class="empty-state">Select accessories in the Garage tab to populate weights.</div>
+            </div>
+          </div>
+        </aside>
+
+        <div class="stability-main">
+          <div id="wb-warnings" class="wb-warnings hidden"></div>
+          <div class="kpi-grid" id="wb-kpis"></div>
+
+          <!-- Axle & Left/Right Balance Gauges -->
+          <div class="card">
+            <div class="card-header">
+              <h3>Axle Weight Split &amp; Lateral Balance</h3>
+              <span id="wb-sail-meta" class="hint"></span>
+            </div>
+            <div id="wb-balance-bars" class="wb-balance-grid"></div>
+          </div>
+
+          <!-- Aircraft-Style W&B Envelope Chart -->
+          <div class="card">
+            <div class="card-header">
+              <h3>1. Aircraft-Style Weight &amp; Balance CG Envelope (Gross Weight vs. CG Station)</h3>
+              <span class="hint">Honda Ridgeline AWD GVWR 6,019 lbs · F-GAWR 3,197 · R-GAWR 3,263</span>
+            </div>
+            <div id="wb-envelope-chart" class="plot-box-md"></div>
+          </div>
+
+          <!-- Crosswind & Cornering Tip-Over Envelopes -->
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h3>2. Straight Highway Crosswind Envelope (0.0 g)</h3>
+                <span class="hint">Windward Tire Unloading %</span>
+              </div>
+              <div id="wb-gust-straight-chart" class="plot-box-md"></div>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <h3>3. Highway Curve / Lane Change + Crosswind (0.35 g)</h3>
+                <span class="hint">Combined Cornering + Gust Rollover Risk</span>
+              </div>
+              <div id="wb-gust-curve-chart" class="plot-box-md"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <!-- IMAGE LIGHTBOX MODAL (Click picture to blow up, click again to shrink) -->
@@ -674,6 +790,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=3"></script>
+  <script type="module" src="/app.js?v=4"></script>
 </body>
 </html>

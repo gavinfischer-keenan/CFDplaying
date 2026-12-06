@@ -13,6 +13,7 @@ from .config import AIR_DENSITY, AIR_NU
 from .geometry import (
     apply_canonical_transform,
     apply_stance_to_base_mesh,
+    apply_stance_to_base_split,
     apply_stance_to_mod_offset,
     compute_frontal_area_yz,
     export_ascii_stl_named,
@@ -112,6 +113,25 @@ PRESETS: dict[str, dict[str, Any]] = {
         "rans_iters": 150,
         "delta_t": 1.5e-4,
         "end_time": 0.15,
+        "write_interval": 0.05,
+    },
+    "ultimate": {
+        "label": "ULTIMATE (Ultra-Fine + Spinning Wheels + Full-Truck IDDES Acoustics + 6-DOF)",
+        "description": "Everything in one OEM wind-tunnel run: ~9-11M cells, level-4 roof/rack box, 3 prism boundary layers, moving road & spinning wheels, 600-iter RANS + full-truck transient IDDES (to 3.3 kHz), virtual mic FFT/audio, 6-DOF moments & window buffeting RMS (~3-6 hrs).",
+        "transient": True,
+        "roof_zoom": False,
+        "rotating_wheels": True,
+        "field_average": True,
+        "base_cell_m": 0.21,
+        "base_surf_level": (3, 4),
+        "mod_surf_level": (4, 5),
+        "near_box_level": 2,
+        "wake_box_level": 2,
+        "roof_box_level": 4,
+        "add_layers": True,
+        "rans_iters": 600,
+        "delta_t": 1.5e-4,
+        "end_time": 0.25,
         "write_interval": 0.05,
     },
 }
@@ -225,13 +245,57 @@ def build_openfoam_case(
 
     part_offsets = run_config.get("part_offsets") or {}
     stance = normalize_stance(run_config.get("stance"))
+    want_rotating_wheels = bool(run_config.get("rotating_wheels", preset.get("rotating_wheels", False))) and not is_roof_zoom
+    want_field_average = bool(preset.get("field_average", False))
+    rotating_wheel_bcs: dict[str, dict[str, Any]] = {}
+
     # Load & transform base parts first so crosswind yaw rotates ALL mods rigidly around the base truck's X center
     ordered_parts = sorted(parts, key=lambda p: 0 if p["role"] == "base" else 1)
     base_part_dir = next((Path(p["stl_path"]).parent for p in ordered_parts if p["role"] == "base"), None)
     shared_yaw_pivot_x: float | None = None
     for part in ordered_parts:
         p_off = part_offsets.get(part["id"])
-        if part["role"] == "base":
+        slug = part["slug"]
+        if part["role"] == "base" and want_rotating_wheels:
+            if shared_yaw_pivot_x is None:
+                m0 = apply_stance_to_base_mesh(Path(part["stl_path"]), base_transform, stance, extra_yaw_deg=0.0, part_offset=p_off)
+                shared_yaw_pivot_x = float(m0.bounds.mean(axis=0)[0])
+            body_m, wf_m, wr_m, wkin = apply_stance_to_base_split(
+                Path(part["stl_path"]), base_transform, stance, extra_yaw_deg=yaw_deg, part_offset=p_off, yaw_pivot_x=shared_yaw_pivot_x
+            )
+            if wf_m is not None and wr_m is not None and wkin is not None:
+                # Export Body + Front Wheels + Rear Wheels as dedicated OpenFOAM patches!
+                omega_rad_s = round(speed_ms / max(float(wkin["tire_radius_m"]), 0.15), 4)
+                for sub_slug, sub_name, sub_mesh, origin_key in [
+                    (slug, f"{part['name']} (Body)", body_m, None),
+                    (f"{slug}_wheels_front", "Front Wheels & Tires (Spinning)", wf_m, "front_origin"),
+                    (f"{slug}_wheels_rear", "Rear Wheels & Tires (Spinning)", wr_m, "rear_origin"),
+                ]:
+                    export_ascii_stl_named(sub_mesh, sub_slug, tri_dir / f"{sub_slug}.stl")
+                    transformed_meshes.append(sub_mesh)
+                    base_meshes.append(sub_mesh)
+                    part_entries.append(
+                        {
+                            "id": part["id"] if origin_key is None else f"{part['id']}_{origin_key}",
+                            "name": sub_name,
+                            "slug": sub_slug,
+                            "role": "base",
+                            "category": "wheels" if origin_key else part["category"],
+                            "bounds_min": [round(float(v), 4) for v in sub_mesh.bounds[0]],
+                            "bounds_max": [round(float(v), 4) for v in sub_mesh.bounds[1]],
+                        }
+                    )
+                    if origin_key is not None:
+                        rotating_wheel_bcs[sub_slug] = {
+                            "origin": wkin[origin_key],
+                            "axis": wkin["axis"],
+                            "omega": omega_rad_s,
+                            "tire_radius_m": wkin["tire_radius_m"],
+                        }
+                continue
+            # Fallback if split assets don't exist
+            tmesh = body_m
+        elif part["role"] == "base":
             if shared_yaw_pivot_x is None:
                 m_no_yaw = apply_stance_to_base_mesh(Path(part["stl_path"]), base_transform, stance, extra_yaw_deg=0.0, part_offset=p_off)
                 shared_yaw_pivot_x = float(m_no_yaw.bounds.mean(axis=0)[0])
@@ -255,7 +319,6 @@ def build_openfoam_case(
             tmesh = apply_canonical_transform(
                 raw_mesh, base_transform, extra_yaw_deg=yaw_deg, part_offset=eff_off, yaw_pivot_x=shared_yaw_pivot_x
             )
-        slug = part["slug"]
         out_stl = tri_dir / f"{slug}.stl"
         export_ascii_stl_named(tmesh, slug, out_stl)
 
@@ -684,7 +747,24 @@ LES
 
     # 6. Initial & Boundary Conditions in 0.orig/
     patch_regex = "(" + "|".join(p["slug"] for p in part_entries) + ")"
+    static_slugs = [p["slug"] for p in part_entries if p["slug"] not in rotating_wheel_bcs]
+    static_patch_regex = "(" + "|".join(static_slugs) + ")" if static_slugs else patch_regex
     ground_u = f"type fixedValue; value uniform ({speed_ms} 0 0);" if not is_roof_zoom else "type slip;"
+
+    wheel_u_blocks = []
+    for w_slug, w_bc in rotating_wheel_bcs.items():
+        ox, oy, oz = w_bc["origin"]
+        ax, ay, az = w_bc["axis"]
+        wheel_u_blocks.append(
+            f"""    {w_slug}
+    {{
+        type            rotatingWallVelocity;
+        origin          ({ox} {oy} {oz});
+        axis            ({ax} {ay} {az});
+        omega           {w_bc['omega']};
+    }}"""
+        )
+    wheel_u_text = ("\n" + "\n".join(wheel_u_blocks)) if wheel_u_blocks else ""
 
     _write(
         case_dir / "0.orig" / "U",
@@ -718,10 +798,10 @@ boundaryField
     {{
         type            slip;
     }}
-    "{patch_regex}"
+    "{static_patch_regex}"
     {{
         type            noSlip;
-    }}
+    }}{wheel_u_text}
 }}
 """,
     )
@@ -957,6 +1037,33 @@ functions
     _write(case_dir / "system" / "controlDict", control_steady)
     _write(case_dir / "system" / "controlDict.steady", control_steady)
 
+    # Optional transient fieldAverage (time-averaged + RMS pressure buffeting on ULTIMATE runs)
+    field_avg_fo = ""
+    if want_field_average:
+        field_avg_fo = f"""
+    fieldAverage1
+    {{
+        type            fieldAverage;
+        libs            (fieldFunctionObjects);
+        writeControl    writeTime;
+        timeStart       {round(min(0.05, 0.25 * end_time), 4)};
+        fields
+        (
+            p
+            {{
+                mean        on;
+                prime2Mean  on;
+                base        time;
+            }}
+            U
+            {{
+                mean        on;
+                prime2Mean  off;
+                base        time;
+            }}
+        );
+    }}"""
+
     # Transient IDDES controlDict template
     control_transient = FOAM_HEADER.format(cls="dictionary", location="system", obj="controlDict") + f"""
 application     pimpleFoam;
@@ -981,7 +1088,7 @@ functions
 {force_coeffs_fo}
 {"".join(per_part_forces)}
 {probes_fo}
-{surfaces_fo}
+{surfaces_fo}{field_avg_fo}
 }}
 """
     _write(case_dir / "system" / "controlDict.transient", control_transient)
@@ -1180,6 +1287,9 @@ relaxationFactors
         "speed_ms": speed_ms,
         "yaw_deg": yaw_deg,
         "stance": stance,
+        "rotating_wheels": bool(rotating_wheel_bcs),
+        "wheel_bcs": rotating_wheel_bcs,
+        "field_average": want_field_average,
         "n_cores": n_cores,
         "rans_iters": rans_iters,
         "delta_t": delta_t,

@@ -64,6 +64,7 @@ from .diagnostics import extract_wake_balloon_payload, run_zero_recompute_diagno
 from .openfoam_builder import PRESETS, compute_default_probes
 from .postprocess import extract_surface_3d_payload, list_available_3d_surfaces
 from .runner import RUNNER
+from .stability import analyze_weight_balance_stability
 
 app = FastAPI(title="TruckCFD Studio", version="0.1.0")
 app.add_middleware(GZipMiddleware, minimum_size=50_000)
@@ -105,10 +106,20 @@ class CreateRunRequest(BaseModel):
     speed_mph: float = Field(default=70.0, ge=10.0, le=160.0)
     yaw_deg: float = Field(default=0.0, ge=-20.0, le=20.0)
     n_cores: int = Field(default=DEFAULT_CORES, ge=1, le=MAX_CORES)
+    rotating_wheels: bool | None = None
     rans_iters: int | None = None
     end_time: float | None = None
     delta_t: float | None = None
     probes: list[dict[str, Any]] | None = None
+
+
+class StabilityAnalyzeRequest(BaseModel):
+    part_ids: list[str]
+    part_offsets: dict[str, dict[str, float]] = Field(default_factory=dict)
+    stance: dict[str, Any] = Field(default_factory=lambda: {"lift_in": 0.0, "tire_size": "stock"})
+    weight_overrides: dict[str, float] = Field(default_factory=dict)
+    payload_cfg: dict[str, Any] = Field(default_factory=dict)
+    run_id: str | None = None
 
 
 class ProbePreviewRequest(BaseModel):
@@ -165,6 +176,7 @@ class BatchQueueRequest(BaseModel):
     speed_mph: float = Field(default=70.0, ge=10.0, le=160.0)
     yaw_deg: float = Field(default=0.0, ge=-20.0, le=20.0)
     n_cores: int = Field(default=DEFAULT_CORES, ge=1, le=MAX_CORES)
+    rotating_wheels: bool | None = None
     tag_prefix: str = ""
 
 
@@ -197,6 +209,7 @@ def api_queue_batch(req: BatchQueueRequest) -> dict[str, Any]:
             speed_mph=req.speed_mph,
             yaw_deg=req.yaw_deg,
             n_cores=req.n_cores,
+            rotating_wheels=req.rotating_wheels,
         )
         queued.append(api_create_run(run_req))
     return {"queued_count": len(queued), "runs": queued}
@@ -519,6 +532,41 @@ def api_preview_probes(req: ProbePreviewRequest) -> dict[str, Any]:
     }
 
 
+@app.post("/api/stability/analyze")
+def api_analyze_stability(req: StabilityAnalyzeRequest) -> dict[str, Any]:
+    """Compute aircraft-style Weight & Balance, 3D CG, Off-Camber Tip-Over, and Crosswind Rollover Envelope."""
+    tf = get_setting("base_transform")
+    parts_loaded = [p for pid in req.part_ids if (p := get_part(pid)) is not None]
+    saved_weights = get_setting("part_weights", {}) or {}
+    merged_weights = {**saved_weights, **{k: float(v) for k, v in (req.weight_overrides or {}).items()}}
+    cfd_metrics = None
+    if req.run_id:
+        run = get_run(req.run_id)
+        if run and isinstance(run.get("metrics"), dict) and run["metrics"]:
+            cfd_metrics = run["metrics"]
+    return analyze_weight_balance_stability(
+        parts=parts_loaded,
+        base_transform=tf,
+        part_offsets=req.part_offsets,
+        stance=req.stance,
+        weight_overrides=merged_weights,
+        payload_cfg=req.payload_cfg,
+        cfd_metrics=cfd_metrics,
+    )
+
+
+@app.get("/api/stability/weights")
+def api_get_part_weights() -> dict[str, float]:
+    return get_setting("part_weights", {}) or {}
+
+
+@app.put("/api/stability/weights")
+def api_save_part_weights(weights: dict[str, float]) -> dict[str, float]:
+    clean = {str(k): max(0.0, float(v)) for k, v in weights.items()}
+    set_setting("part_weights", clean)
+    return clean
+
+
 def _summarize_run_for_list(run: dict[str, Any]) -> dict[str, Any]:
     """Strip heavy per-timestep / FFT spectrum arrays from /api/runs list polls (>90% smaller payloads)."""
     m = run.get("metrics")
@@ -564,6 +612,8 @@ def api_create_run(req: CreateRunRequest) -> dict[str, Any]:
         "part_offsets": req.part_offsets,
         "stance": normalize_stance(req.stance),
     }
+    if req.rotating_wheels is not None:
+        cfg["rotating_wheels"] = bool(req.rotating_wheels)
     if req.rans_iters is not None:
         cfg["rans_iters"] = int(req.rans_iters)
     if req.end_time is not None:

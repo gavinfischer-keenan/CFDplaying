@@ -17,6 +17,8 @@ const state = {
   viewportRefreshTimer: null,
   vpRenderSeq: 0,
   stlGeomCache: new Map(), // client-side THREE.BufferGeometry cache (max 48)
+  weightOverrides: {},     // { part_id: lbs }
+  lastStability: null,
   savedSetups: [],
   baseTransform: null,
   runs: [],
@@ -956,6 +958,11 @@ function updatePresetDescription() {
   const key = el('run-preset').value;
   const p = state.system?.presets?.[key];
   el('preset-desc').textContent = p ? p.description : '';
+  const rwChk = el('run-rotating-wheels');
+  if (rwChk && p) {
+    rwChk.checked = Boolean(p.rotating_wheels);
+    rwChk.disabled = Boolean(p.roof_zoom);
+  }
 }
 
 async function loadTransform() {
@@ -1755,6 +1762,20 @@ function populateResultSelectors() {
   }
   renderCompletedHistoryGrid(completed);
   renderMultiCompareControls(completed);
+
+  // Also populate optional CFD coupling dropdown in Tab 5 (Weight & Balance)
+  const wbSel = el('wb-cfd-run');
+  if (wbSel) {
+    const prev = wbSel.value;
+    wbSel.innerHTML = '<option value="">Use 3D Geometry + SAE Bluff-Body Model (Instant)</option>';
+    for (const r of completed) {
+      const opt = document.createElement('option');
+      opt.value = r.id;
+      opt.textContent = `${r.name} (Cl ${r.metrics?.cl?.toFixed(3) ?? '—'}, Yaw ${r.config.yaw_deg}°)`;
+      wbSel.appendChild(opt);
+    }
+    if (prev && completed.some(r => r.id === prev)) wbSel.value = prev;
+  }
 }
 
 function renderCompletedHistoryGrid(completed) {
@@ -2011,11 +2032,15 @@ async function loadRunDetails(runId) {
   const stanceBadge = (runStance && !isStockStance(runStance))
     ? `<span class="badge badge-cyan">${formatStanceText(runStance)}</span>`
     : '';
+  const rotBadge = (m.rotating_wheels || run.case_meta?.rotating_wheels)
+    ? '<span class="badge badge-ok">Spinning Wheels</span>'
+    : '';
   el('res-meta-badges').innerHTML = `
     <span class="badge badge-cyan">${run.preset}</span>
     <span class="badge">${m.speed_mph} mph (${m.speed_ms} m/s)</span>
     <span class="badge">Yaw ${m.yaw_deg}°</span>
     ${stanceBadge}
+    ${rotBadge}
     ${m.cell_count ? `<span class="badge">${(m.cell_count / 1e6).toFixed(2)}M cells</span>` : ''}
     <span class="badge">A_ref ${m.ref_area_m2} m²</span>
   `;
@@ -2569,10 +2594,238 @@ async function runCompare() {
   });
 }
 
+// ---------- Tab 5: Aircraft-Style Weight & Balance / Tip-Over Stability ----------
+async function loadSavedWeights() {
+  try {
+    state.weightOverrides = await api('/api/stability/weights');
+  } catch (_) {}
+}
+
+function getWbPayloadCfg() {
+  return {
+    curb_weight_lbs: parseFloat(el('wb-curb')?.value || '4480') || 4480,
+    driver_lbs: parseFloat(el('wb-driver')?.value || '0') || 0,
+    front_pass_lbs: parseFloat(el('wb-fpass')?.value || '0') || 0,
+    rear_pass_lbs: parseFloat(el('wb-rpass')?.value || '0') || 0,
+    bed_cargo_lbs: parseFloat(el('wb-bed-cargo')?.value || '0') || 0,
+    roof_cargo_lbs: parseFloat(el('wb-roof-cargo')?.value || '0') || 0,
+  };
+}
+
+async function refreshStabilityAnalysis() {
+  if (!state.selectedPartIds.size) return;
+  const stBadge = el('wb-stance-badge');
+  if (stBadge) stBadge.textContent = formatStanceText(state.stance);
+  try {
+    const res = await api('/api/stability/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        part_ids: Array.from(state.selectedPartIds),
+        part_offsets: activeOffsetsPayload(),
+        stance: normalizeStanceClient(state.stance),
+        weight_overrides: state.weightOverrides,
+        payload_cfg: getWbPayloadCfg(),
+        run_id: el('wb-cfd-run')?.value || null,
+      }),
+    });
+    state.lastStability = res;
+    renderStabilityResults(res);
+  } catch (err) {
+    const warn = el('wb-warnings');
+    if (warn) {
+      warn.classList.remove('hidden');
+      warn.innerHTML = `<div class="wb-warn-pill">Weight &amp; Balance backend will activate as soon as the active baseline CFD run finishes and the server restarts. (${err.message})</div>`;
+    }
+  }
+}
+
+function renderStabilityResults(res) {
+  const s = res.summary;
+  const warnEl = el('wb-warnings');
+  if (warnEl) {
+    if (res.warnings?.length) {
+      warnEl.classList.remove('hidden');
+      warnEl.innerHTML = res.warnings.map(w => `<div class="wb-warn-pill ${w.level === 'danger' ? 'danger' : ''}">${w.level === 'danger' ? '⚠ ' : '⚡ '}${w.msg}</div>`).join('');
+    } else {
+      warnEl.classList.add('hidden');
+      warnEl.innerHTML = '';
+    }
+  }
+
+  // Hero KPIs
+  const dCgSign = s.delta_cg_height_in >= 0 ? '+' : '';
+  const dTipSign = s.delta_tip_dyn_deg >= 0 ? '+' : '';
+  const latStr = Math.abs(s.cg_lat_in) < 0.05 ? 'Centered' : `${Math.abs(s.cg_lat_in).toFixed(1)}" ${s.cg_lat_in < 0 ? 'Drv' : 'Pass'}`;
+  el('wb-kpis').innerHTML = `
+    <div class="kpi-card">
+      <div class="kpi-label">Gross Loaded Weight</div>
+      <div class="kpi-val ${s.gvwr_pct > 100 ? 'kpi-bad' : ''}">${Math.round(s.total_weight_lbs).toLocaleString()} lbs</div>
+      <div class="kpi-sub">${s.gvwr_pct}% GVWR · ${Math.round(s.payload_remaining_lbs)} lbs margin</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">3D CG Height (Z)</div>
+      <div class="kpi-val">${s.cg_height_in.toFixed(1)}"</div>
+      <div class="kpi-sub">${dCgSign}${s.delta_cg_height_in.toFixed(2)}" vs stock · L/R: ${latStr}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Static Stability (SSF)</div>
+      <div class="kpi-val ${s.ssf < 1.12 ? 'kpi-bad' : 'kpi-good'}">${s.ssf.toFixed(3)}</div>
+      <div class="kpi-sub">Stock ${s.stock_ssf.toFixed(3)} · Max corner ${s.max_corner_g.toFixed(2)} g</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Trail Tip-Over Angle</div>
+      <div class="kpi-val ${s.min_tip_dyn_deg < 38 ? 'kpi-bad' : 'kpi-good'}">${s.min_tip_dyn_deg.toFixed(1)}°</div>
+      <div class="kpi-sub">${dTipSign}${s.delta_tip_dyn_deg.toFixed(1)}° vs stock · Drv ${s.tip_drv_dyn_deg}° / Pass ${s.tip_pass_dyn_deg}°</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">70 mph Straight Gust</div>
+      <div class="kpi-val">${s.gust_tip_70_straight_mph} mph</div>
+      <div class="kpi-sub">50% unload @ ${s.gust_warn_70_straight_mph} mph · 50mph gust = ${s.side_force_70mph_50gust_lbf} lbf</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">70 mph Curve (0.35g) Gust</div>
+      <div class="kpi-val ${s.gust_tip_70_curve_mph < 55 ? 'kpi-bad' : ''}">${s.gust_tip_70_curve_mph} mph</div>
+      <div class="kpi-sub">75% warn @ ${s.gust_warn_70_curve_mph} mph · Sail ${s.side_area_ft2} ft²</div>
+    </div>
+  `;
+
+  // Balance bars
+  el('wb-sail-meta').textContent = `Side Sail Area: ${s.side_area_ft2} ft² (${s.side_area_m2} m²) · Wind CP Height: ${s.side_cp_height_in}" · Roof Load: ${Math.round(s.roof_load_lbs)} lbs`;
+  el('wb-balance-bars').innerHTML = `
+    <div class="wb-bar-card">
+      <div class="wb-bar-labels">
+        <span>Front Axle: ${Math.round(s.front_axle_lbs).toLocaleString()} lbs (${s.front_pct}%)</span>
+        <span>Rear Axle: ${Math.round(s.rear_axle_lbs).toLocaleString()} lbs (${s.rear_pct}%)</span>
+      </div>
+      <div class="wb-bar-track">
+        <div class="wb-bar-fill-a" style="width:${s.front_pct}%"></div>
+        <div class="wb-bar-fill-b" style="width:${s.rear_pct}%"></div>
+      </div>
+      <div class="hint" style="margin-top:5px;">GAWR Limits: Front 3,197 lbs · Rear 3,263 lbs · CG Station ${s.cg_station_in.toFixed(1)}" aft of front axle</div>
+    </div>
+    <div class="wb-bar-card">
+      <div class="wb-bar-labels">
+        <span>Driver Side (L): ${Math.round(s.drv_side_lbs).toLocaleString()} lbs (${s.drv_pct}%)</span>
+        <span>Pass Side (R): ${Math.round(s.pass_side_lbs).toLocaleString()} lbs (${s.pass_pct}%)</span>
+      </div>
+      <div class="wb-bar-track">
+        <div class="wb-bar-fill-a" style="width:${s.drv_pct}%"></div>
+        <div class="wb-bar-fill-b" style="width:${s.pass_pct}%"></div>
+      </div>
+      <div class="hint" style="margin-top:5px;">Effective Track: ${s.track_in.toFixed(1)}" · Lateral CG: ${latStr}</div>
+    </div>
+  `;
+
+  // Editable mounted accessories weight table
+  const tbl = el('wb-items-table');
+  const editableItems = (res.items || []).filter(it => it.editable);
+  if (!editableItems.length) {
+    tbl.innerHTML = '<div class="empty-state" style="padding:14px;">Stock truck only — mount accessories in the Garage tab to edit their weights &amp; 3D CG impact.</div>';
+  } else {
+    tbl.innerHTML = editableItems.map(it => {
+      const zIn = (it.z_m * 39.37).toFixed(1);
+      const yIn = (it.y_m * 39.37).toFixed(1);
+      const sideTag = Math.abs(it.y_m) < 0.03 ? 'Center' : (it.y_m < 0 ? `${Math.abs(parseFloat(yIn)).toFixed(0)}" Drv` : `${Math.abs(parseFloat(yIn)).toFixed(0)}" Pass`);
+      return `
+        <div class="wb-item-row">
+          <div>
+            <div class="wb-item-name">${it.name}${it.is_roof_load ? ' <span class="badge badge-mod">Roof</span>' : ''}</div>
+            <div class="wb-item-arm">CG Height: ${zIn}" · Lateral: ${sideTag}</div>
+          </div>
+          <input type="number" class="wb-part-w" data-id="${it.id}" value="${it.weight_lbs}" min="0" max="1200" step="1" title="Weight in lbs" />
+        </div>
+      `;
+    }).join('');
+    tbl.querySelectorAll('.wb-part-w').forEach(inp => {
+      inp.addEventListener('change', () => {
+        state.weightOverrides[inp.dataset.id] = Math.max(0, parseFloat(inp.value || '0') || 0);
+        refreshStabilityAnalysis();
+      });
+    });
+  }
+
+  // 1. Aircraft-Style W&B Envelope Chart
+  const env = res.wb_envelope;
+  const polyX = [...env.min_station_in, ...env.max_station_in.slice().reverse(), env.min_station_in[0]];
+  const polyY = [...env.weights_lbs, ...env.weights_lbs.slice().reverse(), env.weights_lbs[0]];
+  Plotly.react('wb-envelope-chart', [
+    {
+      x: polyX, y: polyY,
+      fill: 'toself',
+      fillcolor: 'rgba(34, 197, 94, 0.13)',
+      line: { color: '#22c55e', width: 2 },
+      name: 'Safe Legal Envelope (GVWR & Axle GAWR)',
+      mode: 'lines',
+    },
+    {
+      x: [env.stock_point.station_in, env.loaded_point.station_in],
+      y: [env.stock_point.weight_lbs, env.loaded_point.weight_lbs],
+      mode: 'lines+markers+text',
+      line: { color: '#38bdf8', width: 2.5, dash: 'dot' },
+      marker: { size: [11, 14], color: ['#94a3b8', s.gvwr_pct > 100 ? '#f43f5e' : '#38bdf8'], line: { color: '#f8fafc', width: 2 } },
+      text: ['Stock Empty', 'Current Build'],
+      textposition: ['bottom center', 'top center'],
+      name: 'CG Shift Vector',
+    },
+  ], {
+    paper_bgcolor: '#131926', plot_bgcolor: '#0d1117',
+    font: { color: '#cbd5e1', size: 11 },
+    margin: { l: 62, r: 22, t: 18, b: 44 },
+    xaxis: { title: 'CG Station [inches aft of Front Axle] (Left = Nose Heavy · Right = Tail Heavy)', gridcolor: '#1e293b', range: [36, 92] },
+    yaxis: { title: 'Total Gross Vehicle Weight [lbs]', gridcolor: '#1e293b', range: [4100, Math.max(6300, s.total_weight_lbs + 250)] },
+    legend: { orientation: 'h', y: 1.13 },
+  }, { displayModeBar: false, responsive: true });
+
+  // 2 & 3. Crosswind Gust Rollover Envelopes (Straight 0.0g & Curve 0.35g)
+  const cw = res.crosswind_envelope;
+  const colorscale = [
+    [0.0, '#0f2922'],
+    [0.35, '#15803d'],
+    [0.55, '#ca8a04'],
+    [0.78, '#ea580c'],
+    [1.0, '#dc2626'],
+  ];
+  const makeGustPlot = (divId, zGrid, subtitle) => {
+    Plotly.react(divId, [{
+      type: 'contour',
+      x: cw.speeds_mph,
+      y: cw.gusts_mph,
+      z: zGrid,
+      zmin: 0,
+      zmax: 110,
+      colorscale,
+      contours: {
+        coloring: 'heatmap',
+        showlabels: true,
+        start: 25,
+        end: 100,
+        size: 25,
+        labelfont: { size: 11, color: '#ffffff' },
+      },
+      colorbar: { title: 'Unload %', thickness: 12, tickfont: { size: 10 } },
+      hovertemplate: 'Speed: %{x} mph<br>Crosswind Gust: %{y} mph<br>Windward Tire Unload: %{z:.1f}%<extra></extra>',
+    }], {
+      title: { text: subtitle, font: { size: 11.5, color: '#cbd5e1' } },
+      paper_bgcolor: '#131926', plot_bgcolor: '#0d1117',
+      font: { color: '#cbd5e1', size: 11 },
+      margin: { l: 55, r: 50, t: 32, b: 44 },
+      xaxis: { title: 'Truck Highway Speed [mph]', gridcolor: '#1e293b' },
+      yaxis: { title: 'Perpendicular Crosswind Gust [mph]', gridcolor: '#1e293b' },
+    }, { displayModeBar: false, responsive: true });
+  };
+
+  makeGustPlot('wb-gust-straight-chart', cw.unloading_straight_pct, 'Straight Highway (0.0 g) — 100% = Windward Wheel Lift');
+  makeGustPlot('wb-gust-curve-chart', cw.unloading_curve_035g_pct, 'Highway Curve / Evasive Lane Change (0.35 g) + Gust');
+}
+
 // ---------- Event Listeners & Navigation ----------
 function switchTab(tabName) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${tabName}`));
+  if (tabName === 'stability') {
+    refreshStabilityAnalysis();
+  }
 }
 
 function bindEvents() {
@@ -2756,6 +3009,7 @@ function bindEvents() {
       speed_mph: parseFloat(el('run-speed').value),
       yaw_deg: parseFloat(el('run-yaw').value),
       n_cores: parseInt(el('run-cores').value, 10),
+      rotating_wheels: Boolean(el('run-rotating-wheels')?.checked),
     };
     if (el('run-rans-iters').value) payload.rans_iters = parseInt(el('run-rans-iters').value, 10);
     if (el('run-end-time').value) payload.end_time = parseFloat(el('run-end-time').value);
@@ -2779,6 +3033,31 @@ function bindEvents() {
   });
 
   el('btn-refresh-runs').addEventListener('click', () => { loadRuns(); refreshLiveTelemetry(); });
+
+  // Tab 5: Weight & Balance / Tip-Over controls
+  for (const id of ['wb-curb', 'wb-driver', 'wb-fpass', 'wb-rpass', 'wb-bed-cargo', 'wb-roof-cargo', 'wb-cfd-run']) {
+    el(id)?.addEventListener('change', refreshStabilityAnalysis);
+  }
+  el('btn-wb-recalc')?.addEventListener('click', refreshStabilityAnalysis);
+  el('btn-wb-save-weights')?.addEventListener('click', async () => {
+    const msg = el('wb-save-msg');
+    try {
+      await api('/api/stability/weights', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(state.weightOverrides),
+      });
+      if (msg) {
+        msg.className = 'status-msg';
+        msg.textContent = 'Saved custom accessory weights to server.';
+      }
+    } catch (err) {
+      if (msg) {
+        msg.className = 'status-msg err';
+        msg.textContent = err.message;
+      }
+    }
+  });
   el('btn-goto-results')?.addEventListener('click', () => switchTab('results'));
   el('res-run-select').addEventListener('change', (e) => {
     loadRunDetails(e.target.value);
@@ -2963,6 +3242,7 @@ async function boot() {
     loadTransform(),
     loadParts(false, false),
     loadSavedSetups(),
+    loadSavedWeights(),
     loadRuns(),
   ]);
   loadFabricateFiles();

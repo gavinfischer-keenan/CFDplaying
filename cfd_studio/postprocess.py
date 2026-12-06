@@ -46,6 +46,7 @@ def parse_force_coeffs(case_dir: Path) -> dict[str, Any]:
 
     header_cols: list[str] = []
     times, cds, cls, css = [], [], [], []
+    cm_rolls, cm_pitches, cm_yaws = [], [], []
 
     with dat.open("r", encoding="utf-8", errors="ignore") as f:
         for line in f:
@@ -69,17 +70,26 @@ def parse_force_coeffs(case_dir: Path) -> dict[str, Any]:
                 idx_cd = header_cols.index("Cd")
                 idx_cl = header_cols.index("Cl") if "Cl" in header_cols else 3
                 idx_cs = header_cols.index("Cs") if "Cs" in header_cols else None
+                idx_cmr = header_cols.index("CmRoll") if "CmRoll" in header_cols else None
+                idx_cmp = header_cols.index("CmPitch") if "CmPitch" in header_cols else None
+                idx_cmy = header_cols.index("CmYaw") if "CmYaw" in header_cols else None
                 if idx_cd < len(nums) and idx_cl < len(nums):
                     times.append(nums[0])
                     cds.append(nums[idx_cd])
                     cls.append(nums[idx_cl])
                     css.append(nums[idx_cs] if (idx_cs is not None and idx_cs < len(nums)) else 0.0)
+                    cm_rolls.append(nums[idx_cmr] if (idx_cmr is not None and idx_cmr < len(nums)) else 0.0)
+                    cm_pitches.append(nums[idx_cmp] if (idx_cmp is not None and idx_cmp < len(nums)) else 0.0)
+                    cm_yaws.append(nums[idx_cmy] if (idx_cmy is not None and idx_cmy < len(nums)) else 0.0)
             else:
                 # Standard OpenFOAM ESI order: Time Cd Cs Cl CmRoll CmPitch CmYaw
                 times.append(nums[0])
                 cds.append(nums[1])
                 css.append(nums[2])
                 cls.append(nums[3])
+                cm_rolls.append(nums[4] if len(nums) > 4 else 0.0)
+                cm_pitches.append(nums[5] if len(nums) > 5 else 0.0)
+                cm_yaws.append(nums[6] if len(nums) > 6 else 0.0)
 
     if not cds:
         return {"available": False}
@@ -89,6 +99,9 @@ def parse_force_coeffs(case_dir: Path) -> dict[str, Any]:
     cd_mean = float(np.mean(cds[-tail_n:]))
     cl_mean = float(np.mean(cls[-tail_n:]))
     cs_mean = float(np.mean(css[-tail_n:]))
+    cm_roll_mean = float(np.mean(cm_rolls[-tail_n:]))
+    cm_pitch_mean = float(np.mean(cm_pitches[-tail_n:]))
+    cm_yaw_mean = float(np.mean(cm_yaws[-tail_n:]))
     cd_std = float(np.std(cds[-tail_n:]))
 
     step = max(1, n // 200)
@@ -97,6 +110,9 @@ def parse_force_coeffs(case_dir: Path) -> dict[str, Any]:
         "cd": round(cd_mean, 4),
         "cl": round(cl_mean, 4),
         "cs": round(cs_mean, 4),
+        "cm_roll": round(cm_roll_mean, 4),
+        "cm_pitch": round(cm_pitch_mean, 4),
+        "cm_yaw": round(cm_yaw_mean, 4),
         "cd_std": round(cd_std, 5),
         "history": {
             "time": [round(float(t), 5) for t in times[::step]],
@@ -402,10 +418,18 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
     cd = fc.get("cd", 0.0)
     cl = fc.get("cl", 0.0)
     cs = fc.get("cs", 0.0)
+    cm_roll = fc.get("cm_roll", 0.0)
+    cm_pitch = fc.get("cm_pitch", 0.0)
+    cm_yaw = fc.get("cm_yaw", 0.0)
+    l_ref = float(meta.get("truck_length_m", 5.33))
     cda_m2 = round(cd * ref_area, 4)
     drag_n = round(q_dyn * cda_m2, 2)
     drag_lbf = round(drag_n * 0.224809, 2)
     lift_n = round(q_dyn * cl * ref_area, 2)
+    side_force_n = round(q_dyn * cs * ref_area, 2)
+    roll_moment_nm = round(q_dyn * cm_roll * ref_area * l_ref, 2)
+    pitch_moment_nm = round(q_dyn * cm_pitch * ref_area * l_ref, 2)
+    yaw_moment_nm = round(q_dyn * cm_yaw * ref_area * l_ref, 2)
     aero_power_kw = round((drag_n * speed_ms) / 1000.0, 2)
     aero_power_hp = round(aero_power_kw * 1.34102, 2)
 
@@ -560,6 +584,9 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
         "cd": cd,
         "cl": cl,
         "cs": cs,
+        "cm_roll": cm_roll,
+        "cm_pitch": cm_pitch,
+        "cm_yaw": cm_yaw,
         "cd_std": fc.get("cd_std", 0.0),
         "ref_area_m2": ref_area,
         "cda_m2": cda_m2,
@@ -567,6 +594,11 @@ def postprocess_case(case_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
         "drag_n": drag_n,
         "drag_lbf": drag_lbf,
         "lift_n": lift_n,
+        "side_force_n": side_force_n,
+        "roll_moment_nm": roll_moment_nm,
+        "pitch_moment_nm": pitch_moment_nm,
+        "yaw_moment_nm": yaw_moment_nm,
+        "rotating_wheels": bool(meta.get("rotating_wheels", False)),
         "aero_power_kw": aero_power_kw,
         "aero_power_hp": aero_power_hp,
         "aero_gal_per_100mi": aero_gal_per_100mi,
