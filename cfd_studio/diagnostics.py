@@ -214,9 +214,9 @@ def compute_smoke_rakes(meta: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "n_points": 18,
         },
         "rake_h3_rack_gaps": {
-            "label": "H5: Front-to-Roof Rack & Fairing Flow (Z=1.83m)",
-            "start": [-0.55, -0.82, 1.83],
-            "end": [-0.55, 0.82, 1.83],
+            "label": "H5: Mid-Windscreen → Roof & Rack (Z=1.44m)",
+            "start": [-0.55, -0.95, 1.44],
+            "end": [-0.55, 0.95, 1.44],
             "n_points": 20,
         },
         "rake_h4_bed": {
