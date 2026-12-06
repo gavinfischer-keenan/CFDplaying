@@ -594,28 +594,180 @@ def build_ionic_nerf_bars() -> trimesh.Trimesh:
 # 10. Rear 35" Chrome Hitch Step Bar (IMG_8656 - IMG_8660)
 # ---------------------------------------------------------------------------
 def build_rear_hitch_step() -> trimesh.Trimesh:
-    """35" wide chrome tubular rear hitch step bar sticking 9.5" behind rear bumper."""
+    """35" wide chrome tubular rear hitch step bar sliding straight out of the OEM 2" hitch receiver (Z_ctr=0.470m)."""
     parts: list[trimesh.Trimesh] = []
     half_w = 0.5 * (35.0 * IN)  # 0.4445 m
     x_bumper = 5.284
     x_bar = x_bumper + 6.5 * IN  # center of step tube (rear guard loop reaches +9.5")
-    z_step = 0.43                # ~4" below bumper step pad
+    z_step = 0.504               # exact vertical center of Mk2 Ridgeline OEM 2" hitch receiver hole (Z=0.47..0.54m)
 
-    # 2" hitch receiver shank
-    parts.append(_box(x_bumper - 0.06, x_bar, -0.028, 0.028, z_step - 0.028, z_step + 0.028))
-    # Main 3" oval/round chrome step tube
-    parts.append(_cylinder_between(np.array([x_bar, -half_w + 0.05, z_step]), np.array([x_bar, half_w - 0.05, z_step]), 0.036, 20))
+    # 2" hitch receiver shank (49mm x 49mm) sliding straight into OEM receiver mouth (X=5.243m)
+    parts.append(_box(x_bumper - 0.14, x_bar, -0.0245, 0.0245, z_step - 0.0245, z_step + 0.0245))
+    # Main 3" oval/round chrome step tube centered straight off the hitch shank
+    parts.append(_cylinder_between(np.array([x_bar, -half_w + 0.05, z_step]), np.array([x_bar, half_w - 0.05, z_step]), 0.034, 20))
     # Curved end tips sweeping slightly forward
     for side in (-1.0, 1.0):
         parts.append(_cylinder_between(
             np.array([x_bar, side * (half_w - 0.05), z_step]),
-            np.array([x_bar - 0.06, side * half_w, z_step + 0.01]),
-            0.034, 16,
+            np.array([x_bar - 0.06, side * half_w, z_step + 0.008]),
+            0.032, 16,
         ))
     # Rear drop-down protective loop + diamond-plate guard pad (extends to +9.5")
     x_loop = x_bumper + 9.3 * IN
-    parts.append(_box(x_bar, x_loop, -0.14, 0.14, z_step - 0.065, z_step - 0.015))
+    parts.append(_box(x_bar, x_loop, -0.14, 0.14, z_step - 0.055, z_step - 0.010))
     return trimesh.util.concatenate(parts)
+
+
+# ---------------------------------------------------------------------------
+# 11. Honda OEM Splash Guards / Mud Flaps (08P00-T6Z-100, Set of 4: Front + Rear)
+# ---------------------------------------------------------------------------
+def build_oem_mudflaps() -> trimesh.Trimesh:
+    """Contoured Honda OEM molded splash guards (front pair + rear pair) hugging Mk2 Ridgeline wheel arches."""
+    parts: list[trimesh.Trimesh] = []
+
+    def _make_flap(
+        x_face: float,
+        y_in: float,
+        y_out: float,
+        z_bot: float,
+        z_rocker: float,
+        z_top: float,
+        side: float,
+        lip_depth: float = 0.045,
+        thick: float = 0.010,
+    ) -> trimesh.Trimesh:
+        """Build one molded OEM splash guard (main vertical paddle + outer fender-wrap return lip)."""
+        # Contoured Y-Z paddle shape (rounded bottom corner, tapers cleanly into wheel arch at top)
+        if side > 0:
+            yz_pts = [
+                (y_in + 0.020, z_bot),
+                (y_out - 0.015, z_bot),
+                (y_out, z_bot + 0.025),
+                (y_out, z_top),
+                (y_out - 0.055, z_top),
+                (y_in, z_rocker + 0.025),
+                (y_in, z_bot + 0.035),
+            ]
+        else:
+            yz_pts = [
+                (-y_out + 0.015, z_bot),
+                (-y_in - 0.020, z_bot),
+                (-y_in, z_bot + 0.035),
+                (-y_in, z_rocker + 0.025),
+                (-y_out + 0.055, z_top),
+                (-y_out, z_top),
+                (-y_out, z_bot + 0.025),
+            ]
+        paddle = _extrude_polygon_x(yz_pts, x_face, x_face + thick)
+
+        # Molded outer wrap-around lip hugging the fender flare aft of the wheel arch
+        lip_y0 = (y_out - 0.014) if side > 0 else (-y_out)
+        lip_y1 = y_out if side > 0 else (-y_out + 0.014)
+        lip_xz = [
+            (x_face, z_bot + 0.025),
+            (x_face + lip_depth, z_rocker),
+            (x_face + lip_depth, z_top - 0.02),
+            (x_face, z_top),
+        ]
+        lip = _extrude_polygon_y(lip_xz, lip_y0, lip_y1)
+        return trimesh.util.concatenate([paddle, lip])
+
+    for side in (-1.0, 1.0):
+        # Front OEM splash guards (behind front tires X=1.35m, hugging front rocker arch at X=1.43m)
+        parts.append(
+            _make_flap(
+                x_face=1.425,
+                y_in=0.715,
+                y_out=0.980,
+                z_bot=0.195,
+                z_rocker=0.295,
+                z_top=0.510,
+                side=side,
+                lip_depth=0.055,
+            )
+        )
+        # Rear OEM splash guards (behind rear tires X=4.51m, hugging rear quarter arch at X=4.59m)
+        parts.append(
+            _make_flap(
+                x_face=4.585,
+                y_in=0.715,
+                y_out=0.968,
+                z_bot=0.235,
+                z_rocker=0.385,
+                z_top=0.560,
+                side=side,
+                lip_depth=0.065,
+            )
+        )
+
+    return trimesh.util.concatenate(parts)
+
+
+# ---------------------------------------------------------------------------
+# 12. Honda OEM Front Hood Air Deflector / Bug Shield (08P47-T6Z-100, Optional)
+# ---------------------------------------------------------------------------
+def build_oem_hood_deflector() -> trimesh.Trimesh:
+    """Contoured wrap-around Honda OEM hood air deflector (bug shield) following the exact Mk2 Ridgeline hood nose."""
+    # Exact measured Mk2 Ridgeline hood leading-edge curve (|Y| -> x_nose, z_nose, z_aft_15cm)
+    ys_ref = np.array([0.00, 0.11, 0.19, 0.27, 0.35, 0.43, 0.51, 0.59, 0.67, 0.75, 0.80])
+    xn_ref = np.array([0.160, 0.165, 0.173, 0.184, 0.193, 0.207, 0.229, 0.271, 0.319, 0.376, 0.415])
+    zn_ref = np.array([1.040, 1.040, 1.038, 1.044, 1.038, 1.039, 1.052, 1.053, 1.058, 1.055, 1.048])
+    za_ref = np.array([1.109, 1.109, 1.108, 1.098, 1.097, 1.098, 1.107, 1.120, 1.116, 1.113, 1.110])
+
+    # Span full hood width across grille & both headlights (Y = -0.78m -> +0.78m)
+    y_stations = np.linspace(-0.78, 0.78, 37)
+    t_shell = 0.006  # 6mm thick acrylic shield (resolves cleanly in snappyHexMesh!)
+    rings = []
+
+    for y in y_stations:
+        ay = abs(float(y))
+        xn = float(np.interp(ay, ys_ref, xn_ref))
+        zn = float(np.interp(ay, ys_ref, zn_ref))
+        za = float(np.interp(ay, ys_ref, za_ref))
+        # Taper lip kick & chord gently near outer headlight/fender tips (|Y| > 0.60m)
+        tip_fade = max(0.25, 1.0 - max(0.0, (ay - 0.56) / 0.24) ** 1.6)
+        chord = 0.155 * (0.65 + 0.35 * tip_fade)
+        kick_h = 0.048 * tip_fade  # ~1.9" upward bug-deflector lip at trailing edge!
+
+        # 6-point S-curved airfoil/deflector cross-section in X-Z (wrapping front hood lip & kicking up at rear)
+        prof_top = [
+            (xn - 0.014, zn - 0.012),                                # front wrap-under lip
+            (xn + 0.005, zn + 0.012),                                # nose curve
+            (xn + 0.35 * chord, zn + 0.40 * (za - zn) + 0.014),      # mid hood standoff
+            (xn + 0.72 * chord, zn + 0.75 * (za - zn) + 0.022 + 0.35 * kick_h),  # start of upward kick
+            (xn + 1.00 * chord, za + 0.014 + kick_h),                # trailing kick crest
+        ]
+        # Offset underside down by t_shell to form a watertight solid cross-section ring
+        prof_bot = [(px + 0.002, pz - t_shell) for px, pz in reversed(prof_top)]
+        ring = [[px, float(y), pz] for px, pz in (prof_top + prof_bot)]
+        rings.append(ring)
+
+    # Loft rings along Y and cap both outer tips
+    n_u = len(rings)
+    n_v = len(rings[0])
+    verts = np.array(rings, dtype=np.float64).reshape(-1, 3)
+    faces = []
+    for i in range(n_u - 1):
+        for j in range(n_v):
+            jn = (j + 1) % n_v
+            a, b, c, d = i * n_v + j, (i + 1) * n_v + j, (i + 1) * n_v + jn, i * n_v + jn
+            faces.append([a, b, c])
+            faces.append([a, c, d])
+    c0 = verts[:n_v].mean(axis=0)
+    idx0 = len(verts)
+    verts = np.vstack([verts, c0])
+    for j in range(n_v):
+        faces.append([idx0, (j + 1) % n_v, j])
+    c1 = verts[(n_u - 1) * n_v : n_u * n_v].mean(axis=0)
+    idx1 = len(verts)
+    verts = np.vstack([verts, c1])
+    base_i = (n_u - 1) * n_v
+    for j in range(n_v):
+        faces.append([idx1, base_i + j, base_i + (j + 1) % n_v])
+
+    shield = trimesh.Trimesh(vertices=verts, faces=np.array(faces, dtype=np.int64), process=True)
+    shield.fix_normals()
+    return shield
 
 
 def generate_all(out_dir: Path, base_transform: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
