@@ -44,10 +44,58 @@
     <section class="tab-panel active" id="tab-garage">
       <div class="split-garage">
         <aside class="sidebar">
-          <!-- Upload Card -->
+          <!-- Saved Setups / Alternate Positions Card -->
           <div class="card">
-            <h3>Upload Rhino Truck / Mod Part</h3>
-            <form id="upload-form">
+            <div class="card-header">
+              <h3>Saved Setups &amp; Presets</h3>
+              <span class="hint">1-click builds</span>
+            </div>
+            <div class="setup-row">
+              <select id="setup-select"></select>
+              <button type="button" class="btn-secondary" id="btn-load-setup">Load</button>
+              <button type="button" class="btn-danger" id="btn-del-setup" title="Delete selected setup">×</button>
+            </div>
+            <div id="setup-desc" class="tiny-help" style="margin-bottom:8px;"></div>
+            <div class="setup-row">
+              <input type="text" id="setup-new-name" placeholder="Save current build & stance as..." />
+              <button type="button" class="btn-primary" id="btn-save-setup">Save</button>
+            </div>
+          </div>
+
+          <!-- Active Truck Build & Pop-Out Configurator Trigger -->
+          <div class="card build-summary-card">
+            <div class="card-header">
+              <h3>Truck Build &amp; Accessories</h3>
+              <span id="build-count-badge" class="badge badge-cyan">0 active</span>
+            </div>
+            <button type="button" class="btn-primary full lg btn-open-configurator" id="btn-open-acc-modal">
+              ⚙ Configure Accessories &amp; Stance ⤢
+            </button>
+
+            <div class="stance-summary-bar" id="stance-summary-bar">
+              <div>
+                <div class="stance-summary-label">Suspension &amp; Tires</div>
+                <div id="stance-summary-text" class="stance-summary-val">Stock (0" Lift · 245/60R18 29.6")</div>
+              </div>
+              <button type="button" class="btn-xs" id="btn-open-stance-tab">Edit Stance ⤢</button>
+            </div>
+
+            <div class="active-parts-header">
+              <span class="hint">Currently Mounted on Truck</span>
+              <button type="button" class="btn-xs" id="btn-reset-stock-quick" title="Strip to Stock Base Truck">Reset Stock</button>
+            </div>
+            <div id="active-parts-summary" class="active-parts-chips">
+              <div class="empty-state" style="padding:12px;">No parts active. Click Configure Accessories above.</div>
+            </div>
+          </div>
+
+          <!-- Upload Card (Collapsible to keep sidebar clean) -->
+          <details class="card sidebar-collapse">
+            <summary class="collapse-summary">
+              <span>+ Upload Custom Rhino / STL Part</span>
+              <span class="hint">.3dm · .stl · .obj · .3mf</span>
+            </summary>
+            <form id="upload-form" style="margin-top:12px;">
               <label class="field">
                 <span>Geometry File (<code>.stl</code>, <code>.obj</code>, <code>.3dm</code>, <code>.3mf</code>)</span>
                 <input type="file" id="part-file" accept=".stl,.obj,.ply,.3mf,.3dm" required />
@@ -82,7 +130,7 @@
                     <option value="body">Truck Body</option>
                     <option value="roof_rack">Roof Rack</option>
                     <option value="sealing">Rack Sealing / Plugs</option>
-                    <option value="top_box">Top Cargo Box</option>
+                    <option value="top_box">Top Cargo Box / Cap</option>
                     <option value="fairing">Wind Fairing</option>
                     <option value="other">Other Mod</option>
                   </select>
@@ -96,83 +144,56 @@
               <button type="submit" class="btn-primary full" id="btn-upload">Upload to Library</button>
               <div id="upload-status" class="status-msg"></div>
             </form>
-          </div>
+          </details>
 
-          <!-- Saved Setups / Alternate Positions Card -->
-          <div class="card">
-            <div class="card-header">
-              <h3>Saved Setups &amp; Alternate Positions</h3>
-              <span class="hint">1-click A/B presets</span>
-            </div>
-            <div class="setup-row">
-              <select id="setup-select"></select>
-              <button type="button" class="btn-secondary" id="btn-load-setup">Load</button>
-              <button type="button" class="btn-danger" id="btn-del-setup" title="Delete selected setup">×</button>
-            </div>
-            <div id="setup-desc" class="tiny-help" style="margin-bottom:8px;"></div>
-            <div class="setup-row">
-              <input type="text" id="setup-new-name" placeholder="Save current parts & positions as..." />
-              <button type="button" class="btn-primary" id="btn-save-setup">Save</button>
-            </div>
-          </div>
+          <!-- Canonical Base Transform Card (Collapsible) -->
+          <details class="card sidebar-collapse">
+            <summary class="collapse-summary">
+              <span>Base Truck Alignment &amp; Units</span>
+              <span class="hint">Calibrated</span>
+            </summary>
+            <div style="margin-top:12px;">
+              <div class="row-2">
+                <label class="field">
+                  <span>Rhino File Units</span>
+                  <select id="tf-unit">
+                    <option value="mm">Millimeters (mm)</option>
+                    <option value="cm">Centimeters (cm)</option>
+                    <option value="in">Inches (in)</option>
+                    <option value="ft">Feet (ft)</option>
+                    <option value="m">Meters (m)</option>
+                    <option value="custom">Custom Scale</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Or Calibrate Length [m]</span>
+                  <input type="number" id="tf-target-len" step="0.001" placeholder="5.334 (Ridgeline)" />
+                </label>
+              </div>
 
-          <!-- Parts Library Card -->
-          <div class="card">
-            <div class="card-header">
-              <h3>Truck &amp; Mod Library</h3>
-              <span class="hint">Check parts · click Move to nudge</span>
-            </div>
-            <div id="parts-list" class="parts-list">
-              <div class="empty-state">No parts uploaded yet. Upload your Base Truck STL/OBJ/3DM above.</div>
-            </div>
-          </div>
+              <div class="row-3">
+                <label class="field">
+                  <span>Yaw [°]</span>
+                  <input type="number" id="tf-yaw" step="90" value="0" />
+                </label>
+                <label class="field">
+                  <span>Ground Clip [m]</span>
+                  <input type="number" id="tf-clip" step="0.002" value="0.008" />
+                </label>
+                <label class="field">
+                  <span>Scale Factor</span>
+                  <input type="number" id="tf-scale" step="0.0001" value="1.0" />
+                </label>
+              </div>
 
-          <!-- Canonical Base Transform Card -->
-          <div class="card">
-            <div class="card-header">
-              <h3>Base Truck Alignment &amp; Units</h3>
-              <span class="hint">Applies identically to all mods</span>
+              <div class="btn-row">
+                <button type="button" class="btn-secondary" id="btn-rot-90">Rotate +90°</button>
+                <button type="button" class="btn-secondary" id="btn-rot-180">Flip Nose 180°</button>
+                <button type="button" class="btn-primary" id="btn-apply-tf">Apply Transform</button>
+              </div>
+              <p class="tiny-help">Orient the truck so the <strong>front bumper faces the cyan WIND arrows (-X)</strong> and tires rest on the ground grid (Z = 0).</p>
             </div>
-            <div class="row-2">
-              <label class="field">
-                <span>Rhino File Units</span>
-                <select id="tf-unit">
-                  <option value="mm">Millimeters (mm)</option>
-                  <option value="cm">Centimeters (cm)</option>
-                  <option value="in">Inches (in)</option>
-                  <option value="ft">Feet (ft)</option>
-                  <option value="m">Meters (m)</option>
-                  <option value="custom">Custom Scale</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>Or Calibrate Length [m]</span>
-                <input type="number" id="tf-target-len" step="0.001" placeholder="5.334 (Ridgeline)" />
-              </label>
-            </div>
-
-            <div class="row-3">
-              <label class="field">
-                <span>Yaw [°]</span>
-                <input type="number" id="tf-yaw" step="90" value="0" />
-              </label>
-              <label class="field">
-                <span>Ground Clip [m]</span>
-                <input type="number" id="tf-clip" step="0.002" value="0.008" />
-              </label>
-              <label class="field">
-                <span>Scale Factor</span>
-                <input type="number" id="tf-scale" step="0.0001" value="1.0" />
-              </label>
-            </div>
-
-            <div class="btn-row">
-              <button type="button" class="btn-secondary" id="btn-rot-90">Rotate +90°</button>
-              <button type="button" class="btn-secondary" id="btn-rot-180">Flip Nose 180°</button>
-              <button type="button" class="btn-primary" id="btn-apply-tf">Apply Transform</button>
-            </div>
-            <p class="tiny-help">Orient the truck so the <strong>front bumper faces the cyan WIND arrows (-X)</strong> and tires rest on the ground grid (Z = 0).</p>
-          </div>
+          </details>
         </aside>
 
         <!-- 3D Interactive Viewport -->
@@ -615,6 +636,40 @@
           <button type="button" class="btn-xs" data-v3d-cam="roof">Roof Rack Zoom</button>
           <button type="button" class="btn-xs" data-v3d-cam="rack_gap">Under-Rack Gap Zoom</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pop-Out Accessories & Stance Configurator Modal -->
+  <div id="acc-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Configure Accessories & Stance">
+    <div class="acc-modal-shell">
+      <div class="acc-modal-header">
+        <div class="acc-modal-title-group">
+          <span class="badge badge-cyan">RIDGELINE CONFIGURATOR</span>
+          <h2>Configure Accessories &amp; Stance</h2>
+          <span id="acc-modal-active-count" class="badge badge-ok">0 active</span>
+        </div>
+        <div class="acc-modal-tools">
+          <input type="text" id="acc-search" class="acc-search-input" placeholder="Search racks, caps, OEM, TRUKD, WildTop, lift..." />
+          <button type="button" class="btn-secondary" id="btn-acc-reset-stock">Reset to Stock</button>
+          <button type="button" class="btn-primary" id="btn-acc-close">Done (Esc)</button>
+        </div>
+      </div>
+
+      <div class="acc-modal-tabs" id="acc-modal-tabs">
+        <!-- Populated dynamically with category counts -->
+      </div>
+
+      <div class="acc-modal-body" id="acc-modal-body">
+        <!-- Stance Panel (shown on 'stance' tab or pinned banner on 'all') -->
+        <div id="acc-stance-panel" class="acc-stance-panel"></div>
+        <!-- Grouped Accessory Cards Grid -->
+        <div id="acc-catalog-grid" class="acc-catalog-grid"></div>
+      </div>
+
+      <div class="acc-modal-footer">
+        <div id="acc-modal-footer-summary" class="hint">Stock Ridgeline · Changes sync live to 3D viewport</div>
+        <button type="button" class="btn-primary" id="btn-acc-apply-close">Apply &amp; View 3D Truck</button>
       </div>
     </div>
   </div>

@@ -17,6 +17,205 @@ UNIT_FACTORS = {
     "ft": 0.3048,
 }
 
+TIRE_PRESETS: dict[str, dict[str, Any]] = {
+    "stock": {
+        "label": "Stock 245/60R18 (29.6\" OD)",
+        "short": "Stock 29.6\"",
+        "od_in": 29.6,
+        "width_mm": 245.0,
+        "note": "Factory Ridgeline touring all-season",
+    },
+    "at_30_5": {
+        "label": "265/60R18 A/T (30.5\" OD · +0.8\" wider)",
+        "short": "30.5\" A/T",
+        "od_in": 30.5,
+        "width_mm": 265.0,
+        "note": "Popular no-rub Ridgeline all-terrain upgrade (Falken Wildpeak / KO2)",
+    },
+    "at_31_6": {
+        "label": "265/65R18 A/T (31.6\" OD · +0.8\" wider)",
+        "short": "31.6\" A/T",
+        "od_in": 31.6,
+        "width_mm": 265.0,
+        "note": "Tall overland A/T (pairs with 1.5\"–2.0\" Traxda / HRG lift)",
+    },
+    "mt_32_5": {
+        "label": "275/65R18 M/T (32.5\" OD · +1.2\" wider)",
+        "short": "32.5\" M/T",
+        "od_in": 32.5,
+        "width_mm": 275.0,
+        "note": "Aggressive trail tire (pairs with 2.0\"–3.5\" lift)",
+    },
+}
+
+LIFT_PRESETS: list[dict[str, Any]] = [
+    {"lift_in": 0.0, "label": "Stock Height (0\")", "note": "Factory suspension"},
+    {"lift_in": 1.0, "label": "1.0\" Level / Spacer", "note": "Mild front/rear spacer lift"},
+    {"lift_in": 1.5, "label": "1.5\" Traxda / HRG", "note": "Popular Ridgeline overland lift"},
+    {"lift_in": 2.0, "label": "2.0\" Traxda / JSport", "note": "Full 2\" trail suspension lift"},
+    {"lift_in": 3.5, "label": "3.5\" Subframe Drop", "note": "Max-clearance overland lift"},
+]
+
+_STANCE_ASSET_CACHE: dict[str, tuple[trimesh.Trimesh, trimesh.Trimesh, trimesh.Trimesh, dict[str, Any]]] = {}
+
+
+def normalize_stance(stance: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(stance, dict):
+        return {"lift_in": 0.0, "tire_size": "stock"}
+    try:
+        lift = float(stance.get("lift_in", 0.0) or 0.0)
+    except Exception:
+        lift = 0.0
+    lift = round(max(0.0, min(6.0, lift)), 2)
+    ts = str(stance.get("tire_size", "stock") or "stock")
+    if ts not in TIRE_PRESETS:
+        ts = "stock"
+    return {"lift_in": lift, "tire_size": ts}
+
+
+def is_stock_stance(stance: dict[str, Any] | None) -> bool:
+    st = normalize_stance(stance)
+    return abs(st["lift_in"]) < 1e-4 and st["tire_size"] == "stock"
+
+
+def _load_stance_assets(part_dir: Path) -> tuple[trimesh.Trimesh, trimesh.Trimesh, trimesh.Trimesh, dict[str, Any]] | None:
+    import json
+
+    body_p = part_dir / "stance_body.stl"
+    rims_p = part_dir / "stance_rims.stl"
+    tires_p = part_dir / "stance_tires.stl"
+    meta_p = part_dir / "stance_meta.json"
+    if not (body_p.exists() and rims_p.exists() and tires_p.exists() and meta_p.exists()):
+        return None
+    key = str(part_dir.resolve())
+    cached = _STANCE_ASSET_CACHE.get(key)
+    if cached is not None:
+        return cached
+    body = trimesh.load(str(body_p), force="mesh")
+    rims = trimesh.load(str(rims_p), force="mesh")
+    tires = trimesh.load(str(tires_p), force="mesh")
+    meta = json.loads(meta_p.read_text(encoding="utf-8"))
+    _STANCE_ASSET_CACHE[key] = (body, rims, tires, meta)
+    return _STANCE_ASSET_CACHE[key]
+
+
+def stance_body_lift_m(stance: dict[str, Any] | None, part_dir: Path | None = None) -> float:
+    """Total vertical rise [m] of truck body & all mounted accessories (suspension lift + tire radius gain)."""
+    st = normalize_stance(stance)
+    if is_stock_stance(st):
+        return 0.0
+    tire_info = TIRE_PRESETS[st["tire_size"]]
+    r_stock = 0.379
+    stock_od = 29.6
+    if part_dir is not None:
+        assets = _load_stance_assets(part_dir)
+        if assets is not None:
+            meta = assets[3]
+            stock_od = float(meta.get("stock_tire_od_in", 29.6))
+            tires_list = meta.get("tires") or []
+            if tires_list:
+                r_stock = 0.5 * (float(tires_list[0]["z_max"]) - float(tires_list[0]["z_min"]))
+    r_target = r_stock * (float(tire_info["od_in"]) / stock_od)
+    dz_tire = r_target - r_stock
+    return float(st["lift_in"]) * 0.0254 + dz_tire
+
+
+def apply_stance_to_mod_offset(
+    part_offset: dict[str, Any] | None,
+    stance: dict[str, Any] | None,
+    base_part_dir: Path | None = None,
+) -> dict[str, Any] | None:
+    """Shift a body-mounted accessory upward by the exact body lift so racks/caps/flaps ride with the lifted truck."""
+    dz_m = stance_body_lift_m(stance, base_part_dir)
+    if abs(dz_m) < 1e-6:
+        return part_offset
+    out = dict(part_offset or {})
+    out["dz_in"] = float(out.get("dz_in", 0.0) or 0.0) + dz_m / 0.0254
+    return out
+
+
+def apply_stance_to_base_mesh(
+    stl_path: Path,
+    transform: dict[str, Any],
+    stance: dict[str, Any] | None,
+    extra_yaw_deg: float = 0.0,
+    part_offset: dict[str, Any] | None = None,
+    yaw_pivot_x: float | None = None,
+) -> trimesh.Trimesh:
+    """Transform base truck with optional suspension lift kit & larger/wider tires planted cleanly on Z=0."""
+    st = normalize_stance(stance)
+    part_dir = stl_path.parent
+    assets = None if is_stock_stance(st) else _load_stance_assets(part_dir)
+    if assets is None:
+        raw_mesh = trimesh.load(str(stl_path), force="mesh")
+        if isinstance(raw_mesh, trimesh.Scene):
+            raw_mesh = trimesh.util.concatenate(
+                [g for g in raw_mesh.geometry.values() if isinstance(g, trimesh.Trimesh)]
+            )
+        return apply_canonical_transform(
+            raw_mesh, transform, extra_yaw_deg=extra_yaw_deg, part_offset=part_offset, yaw_pivot_x=yaw_pivot_x
+        )
+
+    raw_body, raw_rims, raw_tires, meta = assets
+    body_c = apply_canonical_transform(raw_body, transform, extra_yaw_deg=0.0)
+    rims_c = apply_canonical_transform(raw_rims, transform, extra_yaw_deg=0.0)
+    tires_c = apply_canonical_transform(raw_tires, transform, extra_yaw_deg=0.0)
+
+    tire_meta = meta.get("tires") or []
+    tire_preset = TIRE_PRESETS[st["tire_size"]]
+    stock_od = float(meta.get("stock_tire_od_in", 29.6))
+    stock_w = float(meta.get("stock_tire_width_mm", 245.0))
+    r_bead = float(meta.get("rim_bead_radius_m", 0.242))
+    r_stock = 0.5 * (float(tire_meta[0]["z_max"]) - float(tire_meta[0]["z_min"])) if tire_meta else 0.379
+    od_ratio = float(tire_preset["od_in"]) / stock_od
+    w_ratio = float(tire_preset["width_mm"]) / stock_w
+    r_target = r_stock * od_ratio
+    dz_tire = r_target - r_stock
+    dz_body = float(st["lift_in"]) * 0.0254 + dz_tire
+
+    if abs(dz_body) > 1e-6:
+        body_c.apply_translation([0.0, 0.0, dz_body])
+    if abs(dz_tire) > 1e-6:
+        rims_c.apply_translation([0.0, 0.0, dz_tire])
+
+    if abs(od_ratio - 1.0) > 1e-5 or abs(w_ratio - 1.0) > 1e-5 or abs(dz_tire) > 1e-6:
+        verts = tires_c.vertices.copy()
+        for tm_info in tire_meta:
+            cx, cy, cz = float(tm_info["cx"]), float(tm_info["cy"]), float(tm_info["cz"])
+            mask = (np.abs(verts[:, 0] - cx) < 0.55) & (np.sign(verts[:, 1]) == np.sign(cy))
+            vx = verts[mask, 0] - cx
+            vy = verts[mask, 1]
+            vz = verts[mask, 2] - cz
+            if abs(od_ratio - 1.0) > 1e-5:
+                rad = np.hypot(vx, vz)
+                outside = rad > r_bead
+                if np.any(outside):
+                    frac = np.clip((rad[outside] - r_bead) / max(r_stock - r_bead, 1e-4), 0.0, 1.5)
+                    r_new = r_bead + frac * (r_target - r_bead)
+                    scale_r = r_new / np.maximum(rad[outside], 1e-6)
+                    vx[outside] *= scale_r
+                    vz[outside] *= scale_r
+            if abs(w_ratio - 1.0) > 1e-5:
+                y_anchor = float(tm_info["y_min"]) if cy > 0 else float(tm_info["y_max"])
+                y_shift_in = 0.20 * (w_ratio - 1.0) * float(tm_info["width"])
+                if cy > 0:
+                    vy = (y_anchor - y_shift_in) + (vy - y_anchor) * w_ratio
+                else:
+                    vy = (y_anchor + y_shift_in) + (vy - y_anchor) * w_ratio
+            verts[mask, 0] = cx + vx
+            verts[mask, 1] = vy
+            verts[mask, 2] = cz + vz + dz_tire
+        tires_c.vertices = verts
+
+    combined = trimesh.util.concatenate([body_c, rims_c, tires_c])
+    if part_offset:
+        combined = apply_part_offset(combined, part_offset)
+    if abs(extra_yaw_deg) > 1e-4:
+        px = float(yaw_pivot_x) if yaw_pivot_x is not None else float(combined.bounds.mean(axis=0)[0])
+        R = trimesh.transformations.rotation_matrix(math.radians(extra_yaw_deg), [0, 0, 1], point=[px, 0.0, 0.0])
+        combined.apply_transform(R)
+    return combined
+
 
 def slugify(name: str) -> str:
     s = re.sub(r"[^a-zA-Z0-9]+", "_", name.strip().lower()).strip("_")

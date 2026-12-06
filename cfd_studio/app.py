@@ -45,13 +45,19 @@ from .db import (
     utc_now,
 )
 from .geometry import (
+    LIFT_PRESETS,
+    TIRE_PRESETS,
     UNIT_FACTORS,
     apply_canonical_transform,
+    apply_stance_to_base_mesh,
+    apply_stance_to_mod_offset,
     compute_canonical_offset_for_base,
     compute_frontal_area_yz,
     compute_mesh_stats,
     inspect_3dm_layers,
+    is_stock_stance,
     load_mesh,
+    normalize_stance,
     slugify,
 )
 from .diagnostics import extract_wake_balloon_payload, run_zero_recompute_diagnostics
@@ -95,6 +101,7 @@ class CreateRunRequest(BaseModel):
     preset: str = "quick_aero"
     part_ids: list[str]
     part_offsets: dict[str, dict[str, float]] = Field(default_factory=dict)
+    stance: dict[str, Any] = Field(default_factory=lambda: {"lift_in": 0.0, "tire_size": "stock"})
     speed_mph: float = Field(default=70.0, ge=10.0, le=160.0)
     yaw_deg: float = Field(default=0.0, ge=-20.0, le=20.0)
     n_cores: int = Field(default=DEFAULT_CORES, ge=1, le=MAX_CORES)
@@ -107,6 +114,7 @@ class CreateRunRequest(BaseModel):
 class ProbePreviewRequest(BaseModel):
     part_ids: list[str]
     part_offsets: dict[str, dict[str, float]] = Field(default_factory=dict)
+    stance: dict[str, Any] = Field(default_factory=lambda: {"lift_in": 0.0, "tire_size": "stock"})
     yaw_deg: float = 0.0
 
 
@@ -115,6 +123,7 @@ class SavedSetupPayload(BaseModel):
     description: str = ""
     part_ids: list[str]
     part_offsets: dict[str, dict[str, float]] = Field(default_factory=dict)
+    stance: dict[str, Any] = Field(default_factory=lambda: {"lift_in": 0.0, "tire_size": "stock"})
 
 
 @app.get("/api/setups")
@@ -132,6 +141,7 @@ def api_save_setup(payload: SavedSetupPayload) -> dict[str, Any]:
         "description": payload.description.strip(),
         "part_ids": payload.part_ids,
         "part_offsets": payload.part_offsets,
+        "stance": normalize_stance(payload.stance),
         "created_at": utc_now(),
     }
     setups.append(entry)
@@ -183,6 +193,7 @@ def api_queue_batch(req: BatchQueueRequest) -> dict[str, Any]:
             preset=req.preset,
             part_ids=valid_pids,
             part_offsets=s.get("part_offsets", {}),
+            stance=normalize_stance(s.get("stance")),
             speed_mph=req.speed_mph,
             yaw_deg=req.yaw_deg,
             n_cores=req.n_cores,
@@ -218,6 +229,9 @@ def system_status() -> dict[str, Any]:
         "active_runs": len(active),
         "total_runs": len(runs),
         "presets": PRESETS,
+        "tire_presets": TIRE_PRESETS,
+        "lift_presets": LIFT_PRESETS,
+        "stance_ready": True,
     }
 
 
@@ -396,6 +410,8 @@ def api_get_part_stl(
     dy_in: float = Query(0.0),
     dz_in: float = Query(0.0),
     dyaw_deg: float = Query(0.0),
+    lift_in: float = Query(0.0),
+    tire_size: str = Query("stock"),
 ) -> Response:
     part = get_part(part_id)
     if not part:
@@ -408,6 +424,7 @@ def api_get_part_stl(
 
     # Serve full-fidelity transformed STL with bounded LRU cache (avoids re-parsing 1.4M-tri base truck on every Garage reload)
     tf = get_setting("base_transform")
+    stance = normalize_stance({"lift_in": lift_in, "tire_size": tire_size})
     p_off = {"dx_in": dx_in, "dy_in": dy_in, "dz_in": dz_in, "dyaw_deg": dyaw_deg}
     cache_key = (
         part_id,
@@ -418,13 +435,24 @@ def api_get_part_stl(
         round(dy_in, 3),
         round(dz_in, 3),
         round(dyaw_deg, 3),
+        stance["lift_in"],
+        stance["tire_size"],
     )
     data = _STL_CACHE.get(cache_key)
     if data is not None:
         _STL_CACHE.move_to_end(cache_key)
     else:
-        mesh = trimesh.load(str(stl_path), force="mesh")
-        tmesh = apply_canonical_transform(mesh, tf, extra_yaw_deg=yaw_deg, part_offset=p_off)
+        if part["role"] == "base" and not is_stock_stance(stance):
+            tmesh = apply_stance_to_base_mesh(stl_path, tf, stance, extra_yaw_deg=yaw_deg, part_offset=p_off)
+        else:
+            mesh = trimesh.load(str(stl_path), force="mesh")
+            base_dir = None
+            if part["role"] == "mod" and not is_stock_stance(stance):
+                bases = [p for p in list_parts() if p["role"] == "base"]
+                if bases:
+                    base_dir = Path(bases[0]["stl_path"]).parent
+                p_off = apply_stance_to_mod_offset(p_off, stance, base_dir) or p_off
+            tmesh = apply_canonical_transform(mesh, tf, extra_yaw_deg=yaw_deg, part_offset=p_off)
         data = tmesh.export(file_type="stl")
         _STL_CACHE[cache_key] = data
         while len(_STL_CACHE) > _STL_CACHE_MAX:
@@ -453,13 +481,20 @@ def api_delete_part(part_id: str) -> dict[str, Any]:
 @app.post("/api/probes/preview")
 def api_preview_probes(req: ProbePreviewRequest) -> dict[str, Any]:
     tf = get_setting("base_transform")
+    stance = normalize_stance(req.stance)
+    parts_loaded = [p for pid in req.part_ids if (p := get_part(pid)) is not None]
+    base_dir = next((Path(p["stl_path"]).parent for p in parts_loaded if p["role"] == "base"), None)
     all_meshes, mod_meshes = [], []
-    for pid in req.part_ids:
-        p = get_part(pid)
-        if not p:
-            continue
-        m = trimesh.load(p["stl_path"], force="mesh")
-        tm = apply_canonical_transform(m, tf, extra_yaw_deg=req.yaw_deg, part_offset=req.part_offsets.get(pid))
+    for p in parts_loaded:
+        pid = p["id"]
+        if p["role"] == "base" and not is_stock_stance(stance):
+            tm = apply_stance_to_base_mesh(Path(p["stl_path"]), tf, stance, extra_yaw_deg=req.yaw_deg, part_offset=req.part_offsets.get(pid))
+        else:
+            m = trimesh.load(p["stl_path"], force="mesh")
+            p_off = req.part_offsets.get(pid)
+            if p["role"] == "mod" and not is_stock_stance(stance):
+                p_off = apply_stance_to_mod_offset(p_off, stance, base_dir)
+            tm = apply_canonical_transform(m, tf, extra_yaw_deg=req.yaw_deg, part_offset=p_off)
         all_meshes.append(tm)
         if p["role"] == "mod":
             mod_meshes.append(tm)
@@ -527,6 +562,7 @@ def api_create_run(req: CreateRunRequest) -> dict[str, Any]:
         "yaw_deg": req.yaw_deg,
         "n_cores": min(req.n_cores, MAX_CORES),
         "part_offsets": req.part_offsets,
+        "stance": normalize_stance(req.stance),
     }
     if req.rans_iters is not None:
         cfg["rans_iters"] = int(req.rans_iters)

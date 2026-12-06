@@ -10,7 +10,14 @@ import numpy as np
 import trimesh
 
 from .config import AIR_DENSITY, AIR_NU
-from .geometry import apply_canonical_transform, compute_frontal_area_yz, export_ascii_stl_named
+from .geometry import (
+    apply_canonical_transform,
+    apply_stance_to_base_mesh,
+    apply_stance_to_mod_offset,
+    compute_frontal_area_yz,
+    export_ascii_stl_named,
+    normalize_stance,
+)
 
 FOAM_HEADER = """/*--------------------------------*- C++ -*----------------------------------*\\
 | =========                 |                                                 |
@@ -217,22 +224,37 @@ def build_openfoam_case(
     part_entries: list[dict[str, Any]] = []
 
     part_offsets = run_config.get("part_offsets") or {}
+    stance = normalize_stance(run_config.get("stance"))
     # Load & transform base parts first so crosswind yaw rotates ALL mods rigidly around the base truck's X center
     ordered_parts = sorted(parts, key=lambda p: 0 if p["role"] == "base" else 1)
+    base_part_dir = next((Path(p["stl_path"]).parent for p in ordered_parts if p["role"] == "base"), None)
     shared_yaw_pivot_x: float | None = None
     for part in ordered_parts:
-        raw_mesh = trimesh.load(part["stl_path"], force="mesh")
-        if isinstance(raw_mesh, trimesh.Scene):
-            raw_mesh = trimesh.util.concatenate(
-                [g for g in raw_mesh.geometry.values() if isinstance(g, trimesh.Trimesh)]
-            )
         p_off = part_offsets.get(part["id"])
-        if shared_yaw_pivot_x is None:
-            m_no_yaw = apply_canonical_transform(raw_mesh, base_transform, extra_yaw_deg=0.0, part_offset=p_off)
-            shared_yaw_pivot_x = float(m_no_yaw.bounds.mean(axis=0)[0])
-        tmesh = apply_canonical_transform(
-            raw_mesh, base_transform, extra_yaw_deg=yaw_deg, part_offset=p_off, yaw_pivot_x=shared_yaw_pivot_x
-        )
+        if part["role"] == "base":
+            if shared_yaw_pivot_x is None:
+                m_no_yaw = apply_stance_to_base_mesh(Path(part["stl_path"]), base_transform, stance, extra_yaw_deg=0.0, part_offset=p_off)
+                shared_yaw_pivot_x = float(m_no_yaw.bounds.mean(axis=0)[0])
+                tmesh = m_no_yaw if abs(yaw_deg) <= 1e-4 else apply_stance_to_base_mesh(
+                    Path(part["stl_path"]), base_transform, stance, extra_yaw_deg=yaw_deg, part_offset=p_off, yaw_pivot_x=shared_yaw_pivot_x
+                )
+            else:
+                tmesh = apply_stance_to_base_mesh(
+                    Path(part["stl_path"]), base_transform, stance, extra_yaw_deg=yaw_deg, part_offset=p_off, yaw_pivot_x=shared_yaw_pivot_x
+                )
+        else:
+            raw_mesh = trimesh.load(part["stl_path"], force="mesh")
+            if isinstance(raw_mesh, trimesh.Scene):
+                raw_mesh = trimesh.util.concatenate(
+                    [g for g in raw_mesh.geometry.values() if isinstance(g, trimesh.Trimesh)]
+                )
+            eff_off = apply_stance_to_mod_offset(p_off, stance, base_part_dir)
+            if shared_yaw_pivot_x is None:
+                m_no_yaw = apply_canonical_transform(raw_mesh, base_transform, extra_yaw_deg=0.0, part_offset=eff_off)
+                shared_yaw_pivot_x = float(m_no_yaw.bounds.mean(axis=0)[0])
+            tmesh = apply_canonical_transform(
+                raw_mesh, base_transform, extra_yaw_deg=yaw_deg, part_offset=eff_off, yaw_pivot_x=shared_yaw_pivot_x
+            )
         slug = part["slug"]
         out_stl = tri_dir / f"{slug}.stl"
         export_ascii_stl_named(tmesh, slug, out_stl)
@@ -1157,6 +1179,7 @@ relaxationFactors
         "speed_mph": speed_mph,
         "speed_ms": speed_ms,
         "yaw_deg": yaw_deg,
+        "stance": stance,
         "n_cores": n_cores,
         "rans_iters": rans_iters,
         "delta_t": delta_t,

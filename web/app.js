@@ -8,7 +8,13 @@ const state = {
   parts: [],
   selectedPartIds: new Set(),
   partOffsets: {},       // { part_id: { dx_in, dy_in, dz_in, dyaw_deg } }
+  stance: { lift_in: 0.0, tire_size: 'stock' },
   openOffsetIds: new Set(),
+  accModalOpen: false,
+  accModalCategory: 'all',
+  accModalSearch: '',
+  familySelectedVariant: {}, // { familyId: partId }
+  viewportRefreshTimer: null,
   savedSetups: [],
   baseTransform: null,
   runs: [],
@@ -22,6 +28,58 @@ const state = {
   lightboxItems: [],
   lightboxIndex: 0,
 };
+
+const TIRE_PRESETS_FALLBACK = {
+  stock:   { label: 'Stock 245/60R18 (29.6" OD)', short: 'Stock 29.6"', od_in: 29.6, width_mm: 245, note: 'Factory Ridgeline touring all-season' },
+  at_30_5: { label: '265/60R18 A/T (30.5" OD · +0.8" wider)', short: '30.5" A/T', od_in: 30.5, width_mm: 265, note: 'Popular no-rub Ridgeline A/T upgrade' },
+  at_31_6: { label: '265/65R18 A/T (31.6" OD · +0.8" wider)', short: '31.6" A/T', od_in: 31.6, width_mm: 265, note: 'Tall overland A/T (pairs w/ 1.5"-2.0" lift)' },
+  mt_32_5: { label: '275/65R18 M/T (32.5" OD · +1.2" wider)', short: '32.5" M/T', od_in: 32.5, width_mm: 275, note: 'Aggressive trail tire (pairs w/ 2.0"-3.5" lift)' },
+};
+
+const LIFT_PRESETS_FALLBACK = [
+  { lift_in: 0.0, label: 'Stock (0")', note: 'Factory suspension' },
+  { lift_in: 1.0, label: '1.0" Level', note: 'Mild spacer lift' },
+  { lift_in: 1.5, label: '1.5" Lift', note: 'Traxda / HRG overland' },
+  { lift_in: 2.0, label: '2.0" Lift', note: 'Traxda / JSport trail' },
+  { lift_in: 3.5, label: '3.5" Lift', note: 'Subframe drop lift' },
+];
+
+function getTirePresets() {
+  return state.system?.tire_presets || TIRE_PRESETS_FALLBACK;
+}
+function getLiftPresets() {
+  return state.system?.lift_presets || LIFT_PRESETS_FALLBACK;
+}
+function normalizeStanceClient(st) {
+  const presets = getTirePresets();
+  const lift = Math.max(0, Math.min(6, Math.round((parseFloat(st?.lift_in ?? 0) || 0) * 100) / 100));
+  const ts = presets[st?.tire_size] ? st.tire_size : 'stock';
+  return { lift_in: lift, tire_size: ts };
+}
+function isStockStance(st = state.stance) {
+  const s = normalizeStanceClient(st);
+  return Math.abs(s.lift_in) < 1e-4 && s.tire_size === 'stock';
+}
+function formatStanceText(st = state.stance) {
+  const s = normalizeStanceClient(st);
+  const tp = getTirePresets()[s.tire_size] || TIRE_PRESETS_FALLBACK.stock;
+  if (isStockStance(s)) return `Stock (0" Lift · 245/60R18 29.6")`;
+  const liftTxt = s.lift_in > 0 ? `${s.lift_in}" Lift` : 'Stock Height';
+  return `${liftTxt} · ${tp.short}`;
+}
+function computeBodyLiftInches(st = state.stance) {
+  const s = normalizeStanceClient(st);
+  const tp = getTirePresets()[s.tire_size] || TIRE_PRESETS_FALLBACK.stock;
+  const tireGain = 0.5 * (tp.od_in - 29.6);
+  return +(s.lift_in + tireGain).toFixed(2);
+}
+function scheduleViewportRefresh(delayMs = 140) {
+  if (state.viewportRefreshTimer) clearTimeout(state.viewportRefreshTimer);
+  state.viewportRefreshTimer = setTimeout(() => {
+    state.viewportRefreshTimer = null;
+    refreshViewport();
+  }, delayMs);
+}
 
 function getPartOffset(partId) {
   return state.partOffsets[partId] || { dx_in: 0, dy_in: 0, dz_in: 0, dyaw_deg: 0 };
@@ -732,6 +790,10 @@ async function refreshViewport() {
     return;
   }
 
+  const st = normalizeStanceClient(state.stance);
+  const backendStanceReady = Boolean(state.system?.stance_ready);
+  const fallbackDzM = (!backendStanceReady && !isStockStance(st)) ? (computeBodyLiftInches(st) * 0.0254) : 0;
+
   let modIdx = 0;
   for (const part of activeParts) {
     const color = part.role === 'base' ? 0x64748b : MOD_COLORS[modIdx++ % MOD_COLORS.length];
@@ -742,6 +804,8 @@ async function refreshViewport() {
       dy_in: String(off.dy_in || 0),
       dz_in: String(off.dz_in || 0),
       dyaw_deg: String(off.dyaw_deg || 0),
+      lift_in: String(st.lift_in || 0),
+      tire_size: st.tire_size || 'stock',
       t: String(Date.now()),
     });
     try {
@@ -754,6 +818,9 @@ async function refreshViewport() {
         side: THREE.DoubleSide,
       });
       const mesh = new THREE.Mesh(geom, mat);
+      if (fallbackDzM > 1e-4) {
+        mesh.position.z = fallbackDzM;
+      }
       assemblyGroup.add(mesh);
     } catch (err) {
       console.error('Failed loading STL', part.name, err);
@@ -768,13 +835,15 @@ async function refreshViewport() {
       body: JSON.stringify({
         part_ids: Array.from(state.selectedPartIds),
         part_offsets: activeOffsetsPayload(),
+        stance: st,
         yaw_deg: 0,
       }),
     });
     state.probes = info.probes || [];
     if (info.extents_m) {
       const [lx, wy, hz] = info.extents_m;
-      el('vp-dims').textContent = `L ${lx.toFixed(2)}m (${(lx * 39.37).toFixed(1)}") × W ${wy.toFixed(2)}m × H ${hz.toFixed(2)}m`;
+      const stTag = isStockStance(st) ? '' : ` · ${formatStanceText(st)}`;
+      el('vp-dims').textContent = `L ${lx.toFixed(2)}m (${(lx * 39.37).toFixed(1)}") × W ${wy.toFixed(2)}m × H ${hz.toFixed(2)}m${stTag}`;
       el('vp-area').textContent = `Frontal Area: ${info.frontal_area_m2.toFixed(3)} m² (${(info.frontal_area_m2 * 10.7639).toFixed(2)} ft²)`;
     }
     renderProbeMarkers();
@@ -858,48 +927,442 @@ async function loadParts(autoSelectAll = false) {
   await refreshViewport();
 }
 
+// ---------- Accessory Families, Categorization & Pop-Out Configurator ----------
+const ACC_CATEGORIES = [
+  { id: 'all', label: 'All Accessories' },
+  { id: 'stance', label: 'Stance (Lift & Tires)' },
+  { id: 'roof_racks', label: 'Roof Racks' },
+  { id: 'bed_racks', label: 'Bed Racks & Caps' },
+  { id: 'cargo', label: 'Cargo & Camping' },
+  { id: 'oem_exterior', label: 'OEM & Exterior' },
+  { id: 'base', label: 'Base Vehicle' },
+];
+
+const ACCESSORY_FAMILIES = [
+  {
+    id: 'nolo_cleaver',
+    title: 'No-Lo Designs Cleaver Roof Rack',
+    brand: 'No-Lo Designs',
+    category: 'roof_racks',
+    description: 'Low-profile aluminum Ridgeline roof rack with front wind fairing and T-slot crossbars. Choose open vs. sealed aero mod inside.',
+    match: (p) => /cleaver/i.test(p.name),
+    variantLabel: (p) => {
+      if (/fully\s*sealed/i.test(p.name)) return 'Fully Sealed (Slots & Roof Fairing Gap)';
+      if (/top\s*rungs|rungs\s*sealed/i.test(p.name)) return 'Top Rungs Sealed (T-Slots Taped)';
+      return 'Open T-Slots (As-Built)';
+    },
+    variantOrder: (p) => (/open/i.test(p.name) ? 0 : (/rungs/i.test(p.name) ? 1 : 2)),
+  },
+  {
+    id: 'vantech_bed_rack',
+    title: 'Vantech 19" Bed Rack',
+    brand: 'Vantech',
+    category: 'bed_racks',
+    description: 'Tall 19" cab-height aluminum bed rack over the Ridgeline bed. Toggle open mounting holes/ends vs. taped/sealed.',
+    match: (p) => /vantech/i.test(p.name),
+    variantLabel: (p) => (/sealed/i.test(p.name) ? 'Sealed Holes & Bar Ends (Whistle Fix)' : 'Open Holes & Ends (As-Built)'),
+    variantOrder: (p) => (/open/i.test(p.name) ? 0 : 1),
+  },
+  {
+    id: 'trukd_v2',
+    title: 'TRUKD V2 Bed Rack (Honda Ridgeline)',
+    brand: 'CampingRandy · TRUKD',
+    category: 'bed_racks',
+    description: 'Modular Ridgeline bed rack compatible with OEM tonneau cover. Pick height or Double-Decker configuration.',
+    match: (p) => /trukd/i.test(p.name),
+    variantLabel: (p) => {
+      if (/double/i.test(p.name)) return 'Double-Decker (12.5" + 24.5" Dual Tier)';
+      if (/12\.5/i.test(p.name)) return '12.5" Low Profile';
+      if (/18\.5/i.test(p.name)) return '18.5" Mid Height';
+      if (/24\.5/i.test(p.name)) return '24.5" Full Cab-Height';
+      return p.name;
+    },
+    variantOrder: (p) => (/12\.5/i.test(p.name) && !/double/i.test(p.name) ? 0 : /18\.5/i.test(p.name) ? 1 : /24\.5/i.test(p.name) && !/double/i.test(p.name) ? 2 : 3),
+  },
+  {
+    id: 'wildtop_cap',
+    title: 'WildTop Soft Truck Cap (5\'4" Bed)',
+    brand: 'WildTop',
+    category: 'bed_racks',
+    description: 'Heavy-duty canvas truck cap with integrated structural overhead T-slot rack. Compare Closed vs. Safari Rolled-Up mode.',
+    match: (p) => /wildtop/i.test(p.name),
+    variantLabel: (p) => (/safari/i.test(p.name) ? 'Safari Mode — Sides Rolled Up' : 'Closed w/ Integrated Overhead Rack'),
+    variantOrder: (p) => (/safari/i.test(p.name) ? 1 : 0),
+  },
+  {
+    id: 'oem_bed_extender',
+    title: 'Honda OEM Ridgeline Bed Extender',
+    brand: 'Honda OEM · CampingRandy',
+    category: 'oem_exterior',
+    description: 'Factory tubular aluminum U-frame extender (08L26-T6Z-100). Switch between Stowed Inside vs. Flipped Out +16" over tailgate.',
+    match: (p) => /bed\s*extender/i.test(p.name),
+    variantLabel: (p) => (/flipped|out/i.test(p.name) ? 'Flipped Out (+16" Tailgate Open)' : 'Stowed Inside Bed (Tailgate Closed)'),
+    variantOrder: (p) => (/stowed|inside/i.test(p.name) ? 0 : 1),
+  },
+];
+
+function classifyStandalonePart(p) {
+  if (p.role === 'base') return { category: 'base', brand: 'Base Vehicle', desc: 'Fixed reference vehicle body & wheels (lift/tire stance modifies this automatically).' };
+  const n = p.name || '';
+  if (/milesrunner|flated|gaia|camper|topper|cap\b/i.test(n)) {
+    const brand = /milesrunner/i.test(n) ? 'MilesRunner'
+      : /flated/i.test(n) ? 'FLATED Air-Topper'
+      : /gaia/i.test(n) ? 'GAIA Campers'
+      : 'Truck Cap / Camper';
+    return { category: 'bed_racks', brand, desc: p.notes || 'Truck bed cap or overland camper shell for 2017–2026 Honda Ridgeline 5\'4" bed.' };
+  }
+  if (/roof\s*rack|cross\s*bar/i.test(n) || p.category === 'roof_rack') {
+    return { category: 'roof_racks', brand: 'Roof Rack', desc: p.notes || 'Roof-mounted rack or crossbar assembly.' };
+  }
+  if (/grandtour|roof\s*basket|awning|water\s*tank|gazelle|tent|toolbox|cargo/i.test(n) || p.category === 'top_box') {
+    const brand = /honda\s*oem/i.test(n) ? 'Honda OEM · CampingRandy'
+      : /grandtour/i.test(n) ? 'Inno / Cargo Box'
+      : /openroad/i.test(n) ? 'OpenRoad Overland'
+      : /gazelle/i.test(n) ? 'Gazelle Tents'
+      : 'Cargo & Overland';
+    return { category: 'cargo', brand, desc: p.notes || 'Roof or bed-mounted cargo / camping gear.' };
+  }
+  const brand = /honda\s*oem/i.test(n) ? 'Honda OEM · CampingRandy'
+    : /ionic/i.test(n) ? 'Ionic'
+    : 'Exterior Mod';
+  return { category: 'oem_exterior', brand, desc: p.notes || 'Exterior aero, protection, or step accessory.' };
+}
+
+function buildAccessoryCatalog() {
+  const claimedIds = new Set();
+  const entries = [];
+
+  for (const fam of ACCESSORY_FAMILIES) {
+    const members = state.parts.filter(p => fam.match(p)).sort((a, b) => fam.variantOrder(a) - fam.variantOrder(b));
+    if (!members.length) continue;
+    members.forEach(m => claimedIds.add(m.id));
+    const activeMember = members.find(m => state.selectedPartIds.has(m.id)) || null;
+    let currentMember = activeMember
+      || members.find(m => m.id === state.familySelectedVariant[fam.id])
+      || members[0];
+    state.familySelectedVariant[fam.id] = currentMember.id;
+    entries.push({
+      key: `fam:${fam.id}`,
+      isFamily: true,
+      familyId: fam.id,
+      title: fam.title,
+      brand: fam.brand,
+      category: fam.category,
+      description: fam.description,
+      isBase: false,
+      active: Boolean(activeMember),
+      currentPart: currentMember,
+      variants: members.map(m => ({ part: m, label: fam.variantLabel(m) })),
+    });
+  }
+
+  for (const p of state.parts) {
+    if (claimedIds.has(p.id)) continue;
+    const meta = classifyStandalonePart(p);
+    entries.push({
+      key: `part:${p.id}`,
+      isFamily: false,
+      familyId: null,
+      title: p.name,
+      brand: meta.brand,
+      category: meta.category,
+      description: meta.desc,
+      isBase: p.role === 'base',
+      active: state.selectedPartIds.has(p.id),
+      currentPart: p,
+      variants: [],
+    });
+  }
+
+  // Sort: base first on 'base', otherwise active items float nicely or alphabetical within category
+  return entries;
+}
+
+function getDisplayLabelForPart(p) {
+  for (const fam of ACCESSORY_FAMILIES) {
+    if (fam.match(p)) return { title: fam.title, variant: fam.variantLabel(p) };
+  }
+  return { title: p.name, variant: '' };
+}
+
 function renderPartsList() {
-  const host = el('parts-list');
-  if (!state.parts.length) {
-    host.innerHTML = '<div class="empty-state">No parts uploaded yet. Upload your Base Truck STL/OBJ/3DM above.</div>';
+  // 1. Update Garage Sidebar Compact Build Summary
+  const activeParts = state.parts.filter(p => state.selectedPartIds.has(p.id));
+  const modCount = activeParts.filter(p => p.role !== 'base').length;
+  const badge = el('build-count-badge');
+  if (badge) {
+    badge.textContent = `${modCount} mod${modCount === 1 ? '' : 's'} active`;
+  }
+  const openBtn = el('btn-open-acc-modal');
+  if (openBtn) {
+    openBtn.textContent = `⚙ Configure Accessories & Stance (${modCount} active) ⤢`;
+  }
+  const stBar = el('stance-summary-bar');
+  const stTxt = el('stance-summary-text');
+  if (stTxt) stTxt.textContent = formatStanceText(state.stance);
+  if (stBar) stBar.classList.toggle('modified', !isStockStance(state.stance));
+
+  const sumHost = el('active-parts-summary');
+  if (sumHost) {
+    if (!activeParts.length) {
+      sumHost.innerHTML = '<div class="empty-state" style="padding:12px;">No parts active. Click <strong>Configure Accessories</strong> above.</div>';
+    } else {
+      sumHost.innerHTML = activeParts.map(p => {
+        const info = getDisplayLabelForPart(p);
+        const off = getPartOffset(p.id);
+        const moved = hasNonZeroOffset(off);
+        const offTxt = moved ? ` · Nudge ΔX ${off.dx_in || 0}" ΔY ${off.dy_in || 0}" ΔZ ${off.dz_in || 0}"` : '';
+        return `
+          <div class="active-part-chip ${p.role === 'base' ? 'is-base' : ''}">
+            <div style="min-width:0;">
+              <div class="active-part-chip-name">${info.title}</div>
+              ${info.variant || moved ? `<div class="active-part-chip-sub">${info.variant}${offTxt}</div>` : ''}
+            </div>
+            ${p.role === 'mod'
+              ? `<button type="button" class="active-part-chip-x" data-id="${p.id}" title="Remove from truck">×</button>`
+              : '<span class="badge badge-base">BASE</span>'}
+          </div>
+        `;
+      }).join('');
+      sumHost.querySelectorAll('.active-part-chip-x').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.selectedPartIds.delete(btn.dataset.id);
+          renderPartsList();
+          scheduleViewportRefresh(50);
+        });
+      });
+    }
+  }
+
+  // 2. Refresh Pop-Out Configurator Modal if open
+  if (state.accModalOpen) {
+    renderAccModal();
+  }
+}
+
+function openAccModal(initialCategory = null) {
+  if (initialCategory) state.accModalCategory = initialCategory;
+  state.accModalOpen = true;
+  el('acc-modal')?.classList.remove('hidden');
+  renderAccModal();
+}
+
+function closeAccModal() {
+  state.accModalOpen = false;
+  el('acc-modal')?.classList.add('hidden');
+}
+
+function resetBuildToStock() {
+  const baseParts = state.parts.filter(p => p.role === 'base');
+  state.selectedPartIds = new Set(baseParts.map(p => p.id));
+  state.partOffsets = {};
+  state.openOffsetIds.clear();
+  state.stance = { lift_in: 0.0, tire_size: 'stock' };
+  renderPartsList();
+  scheduleViewportRefresh(50);
+}
+
+function renderAccStancePanel() {
+  const panel = el('acc-stance-panel');
+  if (!panel) return;
+  const showFull = state.accModalCategory === 'stance' || (state.accModalCategory === 'all' && !state.accModalSearch.trim());
+  panel.classList.toggle('hidden', !showFull);
+  if (!showFull) return;
+
+  const st = normalizeStanceClient(state.stance);
+  const lifts = getLiftPresets();
+  const tires = getTirePresets();
+  const tp = tires[st.tire_size] || TIRE_PRESETS_FALLBACK.stock;
+  const tireGainIn = +(0.5 * (tp.od_in - 29.6)).toFixed(2);
+  const totalRiseIn = computeBodyLiftInches(st);
+  const widthDeltaIn = +((tp.width_mm - 245) / 25.4).toFixed(2);
+  const ready = Boolean(state.system?.stance_ready);
+
+  panel.innerHTML = `
+    <div class="acc-stance-header">
+      <div>
+        <h3>Suspension Lift Kit &amp; Tire Size <span class="badge ${isStockStance(st) ? '' : 'badge-cyan'}" style="margin-left:6px;">${formatStanceText(st)}</span></h3>
+        <div class="hint">Stock 245/60R18 (29.6") &amp; 0" lift is default. Lifting raises body + all mounted accessories while keeping all 4 tires planted on Z = 0.</div>
+      </div>
+      ${!isStockStance(st) ? '<button type="button" class="btn-xs" id="btn-stance-reset">Reset to Stock Stance</button>' : ''}
+    </div>
+
+    ${!ready ? '<div class="preset-callout" style="margin-bottom:10px;">Live visual lift preview is active now — full split-wheel &amp; wider-tire CFD solver activates automatically once the current baseline runs finish and the backend restarts.</div>' : ''}
+
+    <div class="stance-grid-2">
+      <div class="stance-group">
+        <div class="stance-group-title">
+          <span>1. Suspension Lift Kit</span>
+          <span class="badge badge-cyan">${st.lift_in.toFixed(1)}" Lift</span>
+        </div>
+        <div class="stance-option-grid">
+          ${lifts.map(lp => `
+            <button type="button" class="stance-opt-btn stance-lift-btn ${Math.abs(st.lift_in - lp.lift_in) < 0.05 ? 'active' : ''}" data-lift="${lp.lift_in}">
+              <div class="stance-opt-main">${lp.label}</div>
+              <div class="stance-opt-sub">${lp.note}</div>
+            </button>
+          `).join('')}
+        </div>
+        <div class="stance-custom-row">
+          <span>Custom Lift:</span>
+          <input type="range" id="stance-lift-slider" min="0" max="6" step="0.5" value="${st.lift_in}" />
+          <strong style="min-width:40px;text-align:right;">${st.lift_in.toFixed(1)}"</strong>
+        </div>
+      </div>
+
+      <div class="stance-group">
+        <div class="stance-group-title">
+          <span>2. Tire Size &amp; Tread Width</span>
+          <span class="badge badge-cyan">${tp.short}</span>
+        </div>
+        <div class="stance-option-grid">
+          ${Object.entries(tires).map(([key, t]) => `
+            <button type="button" class="stance-opt-btn stance-tire-btn ${st.tire_size === key ? 'active' : ''}" data-tire="${key}">
+              <div class="stance-opt-main">${t.short}</div>
+              <div class="stance-opt-sub">${t.label}</div>
+            </button>
+          `).join('')}
+        </div>
+        <div class="stance-readout-strip">
+          <span class="badge">Suspension: +${st.lift_in.toFixed(1)}"</span>
+          <span class="badge">Tire Radius Gain: +${tireGainIn.toFixed(2)}"</span>
+          <span class="badge badge-cyan">Total Roof / Body Rise: +${totalRiseIn.toFixed(2)}"</span>
+          <span class="badge">Tire Width: ${tp.width_mm}mm (${widthDeltaIn > 0 ? `+${widthDeltaIn}"` : 'Stock'})</span>
+        </div>
+      </div>
+    </div>
+  `;
+
+  panel.querySelector('#btn-stance-reset')?.addEventListener('click', () => {
+    state.stance = { lift_in: 0.0, tire_size: 'stock' };
+    renderPartsList();
+    scheduleViewportRefresh(80);
+  });
+  panel.querySelectorAll('.stance-lift-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.stance = normalizeStanceClient({ ...state.stance, lift_in: parseFloat(btn.dataset.lift) });
+      renderPartsList();
+      scheduleViewportRefresh(120);
+    });
+  });
+  panel.querySelector('#stance-lift-slider')?.addEventListener('input', (e) => {
+    state.stance = normalizeStanceClient({ ...state.stance, lift_in: parseFloat(e.target.value) });
+    renderPartsList();
+    scheduleViewportRefresh(180);
+  });
+  panel.querySelectorAll('.stance-tire-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.stance = normalizeStanceClient({ ...state.stance, tire_size: btn.dataset.tire });
+      renderPartsList();
+      scheduleViewportRefresh(120);
+    });
+  });
+}
+
+function renderAccModal() {
+  const catalog = buildAccessoryCatalog();
+  const activeCount = state.parts.filter(p => p.role !== 'base' && state.selectedPartIds.has(p.id)).length;
+  const cntEl = el('acc-modal-active-count');
+  if (cntEl) cntEl.textContent = `${activeCount} mod${activeCount === 1 ? '' : 's'} active`;
+  const footEl = el('acc-modal-footer-summary');
+  if (footEl) footEl.textContent = `${formatStanceText(state.stance)} · ${activeCount} accessory mod${activeCount === 1 ? '' : 's'} active · Syncs live to 3D viewport`;
+
+  // Render Category Tabs with live counts
+  const tabsHost = el('acc-modal-tabs');
+  if (tabsHost) {
+    tabsHost.innerHTML = ACC_CATEGORIES.map(cat => {
+      let count = 0;
+      if (cat.id === 'all') count = catalog.filter(e => !e.isBase).length;
+      else if (cat.id === 'stance') count = isStockStance(state.stance) ? 0 : 1;
+      else count = catalog.filter(e => e.category === cat.id).length;
+      const badgeTxt = cat.id === 'stance' ? (count ? 'MOD' : 'STOCK') : String(count);
+      return `
+        <button type="button" class="acc-tab-btn ${state.accModalCategory === cat.id ? 'active' : ''}" data-cat="${cat.id}">
+          <span>${cat.label}</span>
+          <span class="acc-tab-count">${badgeTxt}</span>
+        </button>
+      `;
+    }).join('');
+    tabsHost.querySelectorAll('.acc-tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.accModalCategory = btn.dataset.cat;
+        renderAccModal();
+      });
+    });
+  }
+
+  // Render Stance panel
+  renderAccStancePanel();
+
+  // Filter & render accessory cards
+  const grid = el('acc-catalog-grid');
+  if (!grid) return;
+  if (state.accModalCategory === 'stance') {
+    grid.innerHTML = '';
     return;
   }
-  host.innerHTML = '';
-  for (const p of state.parts) {
-    const checked = state.selectedPartIds.has(p.id) ? 'checked' : '';
-    const wt = p.stats.is_watertight ? 'Watertight' : 'Open surface (OK for snappyHexMesh)';
+
+  const q = (state.accModalSearch || '').trim().toLowerCase();
+  const filtered = catalog.filter(entry => {
+    if (state.accModalCategory === 'all') {
+      if (entry.isBase && !q) return false;
+    } else if (entry.category !== state.accModalCategory) {
+      return false;
+    }
+    if (!q) return true;
+    const hay = [
+      entry.title,
+      entry.brand,
+      entry.description,
+      ...entry.variants.map(v => `${v.label} ${v.part.name}`),
+    ].join(' ').toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (!filtered.length) {
+    grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;">No matching accessories found. Try another search term or upload a custom STL/3DM in the sidebar.</div>';
+    return;
+  }
+
+  grid.innerHTML = '';
+  for (const entry of filtered) {
+    const p = entry.currentPart;
     const ext = p.transformed_extents_m || [0, 0, 0];
+    const extIn = ext.map(v => Math.round(v * 39.37));
     const off = getPartOffset(p.id);
     const moved = hasNonZeroOffset(off);
     const drawerOpen = state.openOffsetIds.has(p.id);
-    const moveSummary = moved
-      ? `Moved: ΔX ${off.dx_in || 0}" · ΔY ${off.dy_in || 0}" · ΔZ ${off.dz_in || 0}" · Yaw ${off.dyaw_deg || 0}°`
-      : '';
 
-    const div = document.createElement('div');
-    div.className = 'part-item';
-    div.innerHTML = `
-      <div class="part-item-top">
-        <div class="part-left">
-          <input type="checkbox" class="part-chk" data-id="${p.id}" ${checked} />
-          <div>
-            <div class="part-title">
-              <span>${p.name}</span>
-              <span class="badge ${p.role === 'base' ? 'badge-base' : 'badge-mod'}">${p.role}</span>
-              ${moved ? '<span class="badge badge-cyan">Offset</span>' : ''}
-            </div>
-            <div class="part-meta">
-              ${(p.stats.triangles / 1000).toFixed(1)}k tris · ${ext[0]}×${ext[1]}×${ext[2]} m · ${moveSummary || wt}
-            </div>
+    const card = document.createElement('div');
+    card.className = `acc-card ${entry.active ? 'active' : ''} ${entry.isBase ? 'is-base' : ''}`;
+    card.innerHTML = `
+      <div class="acc-card-top">
+        <div style="min-width:0;">
+          <div class="acc-card-title">${entry.title}</div>
+          <div class="acc-card-badges">
+            <span class="badge ${entry.isBase ? 'badge-base' : 'badge-mod'}">${entry.brand}</span>
+            ${entry.isFamily ? `<span class="badge badge-cyan">${entry.variants.length} configs</span>` : ''}
+            ${moved ? '<span class="badge badge-cyan">Offset</span>' : ''}
           </div>
         </div>
-        <div class="part-actions">
-          ${p.role === 'mod' ? `<a class="btn-xs" style="text-decoration:none;" href="/api/parts/${p.id}/stl?transformed=false" title="Download STL for Rhino / 3D Printing">STL ↓</a>` : ''}
-          ${p.role === 'mod' ? `<button type="button" class="btn-xs btn-toggle-move" data-id="${p.id}">Move</button>` : ''}
-          <button type="button" class="btn-danger btn-del-part" data-id="${p.id}">Del</button>
-        </div>
+        <label class="acc-toggle ${entry.active ? 'on' : ''}">
+          <input type="checkbox" class="acc-entry-chk" data-key="${entry.key}" ${entry.active ? 'checked' : ''} />
+          <span>${entry.active ? '✓ Mounted' : '+ Mount'}</span>
+        </label>
       </div>
-      ${p.role === 'mod' && drawerOpen ? `
+
+      <div class="acc-card-desc">${entry.description}</div>
+
+      ${entry.isFamily ? `
+        <div class="acc-variant-box">
+          <div class="acc-variant-label">Configuration / Mod Option</div>
+          <select class="acc-variant-sel" data-fam="${entry.familyId}">
+            ${entry.variants.map(v => `<option value="${v.part.id}" ${v.part.id === p.id ? 'selected' : ''}>${v.label}</option>`).join('')}
+          </select>
+        </div>
+      ` : ''}
+
+      ${!entry.isBase && drawerOpen ? `
         <div class="part-offset-drawer" data-id="${p.id}">
           <label>Fore/Aft [in]<input type="number" step="0.5" class="off-in" data-field="dx_in" value="${off.dx_in || 0}" title="- Forward, + Backward" /></label>
           <label>Drv/Pass [in]<input type="number" step="0.5" class="off-in" data-field="dy_in" value="${off.dy_in || 0}" title="- Driver, + Passenger" /></label>
@@ -908,56 +1371,89 @@ function renderPartsList() {
           <button type="button" class="btn-xs btn-reset-off" data-id="${p.id}">0</button>
         </div>
       ` : ''}
+
+      <div class="acc-card-foot">
+        <div class="acc-card-meta">
+          ${extIn[0]}"×${extIn[1]}"×${extIn[2]}" (${(p.stats.triangles / 1000).toFixed(1)}k tris)
+        </div>
+        <div class="acc-card-actions">
+          ${!entry.isBase ? `<a class="btn-xs" style="text-decoration:none;" href="/api/parts/${p.id}/stl?transformed=false" title="Download STL for Rhino / 3D Printing">STL ↓</a>` : ''}
+          ${!entry.isBase ? `<button type="button" class="btn-xs btn-toggle-move" data-id="${p.id}">${drawerOpen ? 'Hide Move' : 'Move'}</button>` : ''}
+          <button type="button" class="btn-danger btn-del-part" data-id="${p.id}" title="Delete this part variant from library">Del</button>
+        </div>
+      </div>
     `;
-    host.appendChild(div);
-  }
+    grid.appendChild(card);
 
-  host.querySelectorAll('.part-chk').forEach(chk => {
-    chk.addEventListener('change', () => {
-      const id = chk.dataset.id;
-      if (chk.checked) state.selectedPartIds.add(id);
-      else state.selectedPartIds.delete(id);
-      refreshViewport();
-    });
-  });
-
-  host.querySelectorAll('.btn-toggle-move').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const id = btn.dataset.id;
-      if (state.openOffsetIds.has(id)) state.openOffsetIds.delete(id);
-      else state.openOffsetIds.add(id);
+    // Wire Mount / Unmount toggle
+    card.querySelector('.acc-entry-chk')?.addEventListener('change', (e) => {
+      const on = e.target.checked;
+      if (entry.isFamily) {
+        entry.variants.forEach(v => state.selectedPartIds.delete(v.part.id));
+        if (on) state.selectedPartIds.add(p.id);
+      } else {
+        if (on) state.selectedPartIds.add(p.id);
+        else state.selectedPartIds.delete(p.id);
+      }
       renderPartsList();
+      scheduleViewportRefresh(80);
     });
-  });
 
-  host.querySelectorAll('.part-offset-drawer').forEach(drawer => {
-    const pid = drawer.dataset.id;
-    drawer.querySelectorAll('.off-in').forEach(inp => {
-      inp.addEventListener('change', () => {
-        const cur = { ...getPartOffset(pid) };
-        cur[inp.dataset.field] = parseFloat(inp.value || '0') || 0;
-        state.partOffsets[pid] = cur;
-        renderPartsList();
-        refreshViewport();
+    // Wire Nested Variant dropdown (swaps variant cleanly & transfers offset!)
+    card.querySelector('.acc-variant-sel')?.addEventListener('change', (e) => {
+      const newId = e.target.value;
+      const oldId = p.id;
+      state.familySelectedVariant[entry.familyId] = newId;
+      // Preserve custom offset if user nudged the previous variant
+      if (hasNonZeroOffset(state.partOffsets[oldId]) && !hasNonZeroOffset(state.partOffsets[newId])) {
+        state.partOffsets[newId] = { ...state.partOffsets[oldId] };
+      }
+      if (state.openOffsetIds.has(oldId)) {
+        state.openOffsetIds.delete(oldId);
+        state.openOffsetIds.add(newId);
+      }
+      // Auto-mount the selected variant (mutually exclusive within family)
+      entry.variants.forEach(v => state.selectedPartIds.delete(v.part.id));
+      state.selectedPartIds.add(newId);
+      renderPartsList();
+      scheduleViewportRefresh(80);
+    });
+
+    // Wire Move/Nudge drawer
+    card.querySelector('.btn-toggle-move')?.addEventListener('click', () => {
+      if (state.openOffsetIds.has(p.id)) state.openOffsetIds.delete(p.id);
+      else state.openOffsetIds.add(p.id);
+      renderAccModal();
+    });
+
+    const drawer = card.querySelector('.part-offset-drawer');
+    if (drawer) {
+      drawer.querySelectorAll('.off-in').forEach(inp => {
+        inp.addEventListener('change', () => {
+          const cur = { ...getPartOffset(p.id) };
+          cur[inp.dataset.field] = parseFloat(inp.value || '0') || 0;
+          state.partOffsets[p.id] = cur;
+          renderPartsList();
+          scheduleViewportRefresh(120);
+        });
       });
-    });
-    drawer.querySelector('.btn-reset-off')?.addEventListener('click', () => {
-      delete state.partOffsets[pid];
-      renderPartsList();
-      refreshViewport();
-    });
-  });
+      drawer.querySelector('.btn-reset-off')?.addEventListener('click', () => {
+        delete state.partOffsets[p.id];
+        renderPartsList();
+        scheduleViewportRefresh(80);
+      });
+    }
 
-  host.querySelectorAll('.btn-del-part').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      if (!confirm('Delete this part from the library? Any saved setups using this part will also be removed.')) return;
-      await api(`/api/parts/${btn.dataset.id}`, { method: 'DELETE' });
-      state.selectedPartIds.delete(btn.dataset.id);
-      delete state.partOffsets[btn.dataset.id];
+    // Wire Delete
+    card.querySelector('.btn-del-part')?.addEventListener('click', async () => {
+      if (!confirm(`Delete "${p.name}" from the library? Any saved setups using this part will also be removed.`)) return;
+      await api(`/api/parts/${p.id}`, { method: 'DELETE' });
+      state.selectedPartIds.delete(p.id);
+      delete state.partOffsets[p.id];
       await loadParts(false);
       await loadSavedSetups();
     });
-  });
+  }
 }
 
 async function loadSavedSetups() {
@@ -1011,6 +1507,7 @@ async function applySavedSetup(setupId) {
   const validIds = new Set(state.parts.map(p => p.id));
   state.selectedPartIds = new Set((s.part_ids || []).filter(id => validIds.has(id)));
   state.partOffsets = JSON.parse(JSON.stringify(s.part_offsets || {}));
+  state.stance = normalizeStanceClient(s.stance || { lift_in: 0.0, tire_size: 'stock' });
   // Auto-open Move drawers on any parts that have a non-zero offset so it's obvious what shifted!
   state.openOffsetIds = new Set(Object.keys(state.partOffsets).filter(id => hasNonZeroOffset(state.partOffsets[id])));
   renderPartsList();
@@ -1028,7 +1525,10 @@ function updateRunPartsChips() {
     box.innerHTML = '<span class="hint">Select at least one part in Garage tab</span>';
     return;
   }
-  box.innerHTML = active
+  const stanceChip = isStockStance(state.stance)
+    ? ''
+    : `<span class="badge badge-cyan">Stance: ${formatStanceText(state.stance)}</span>`;
+  box.innerHTML = stanceChip + active
     .map(p => {
       const off = state.partOffsets[p.id];
       const tag = hasNonZeroOffset(off)
@@ -1454,10 +1954,15 @@ async function loadRunDetails(runId) {
   el('res-empty').classList.add('hidden');
   el('res-content').classList.remove('hidden');
 
+  const runStance = run.config?.stance || run.case_meta?.stance;
+  const stanceBadge = (runStance && !isStockStance(runStance))
+    ? `<span class="badge badge-cyan">${formatStanceText(runStance)}</span>`
+    : '';
   el('res-meta-badges').innerHTML = `
     <span class="badge badge-cyan">${run.preset}</span>
     <span class="badge">${m.speed_mph} mph (${m.speed_ms} m/s)</span>
     <span class="badge">Yaw ${m.yaw_deg}°</span>
+    ${stanceBadge}
     ${m.cell_count ? `<span class="badge">${(m.cell_count / 1e6).toFixed(2)}M cells</span>` : ''}
     <span class="badge">A_ref ${m.ref_area_m2} m²</span>
   `;
@@ -2132,6 +2637,21 @@ function bindEvents() {
   el('btn-cam-top').addEventListener('click', () => setCameraView('top'));
   el('btn-cam-front').addEventListener('click', () => setCameraView('front'));
 
+  // Pop-Out Accessories & Stance Configurator Modal
+  el('btn-open-acc-modal')?.addEventListener('click', () => openAccModal());
+  el('btn-open-stance-tab')?.addEventListener('click', () => openAccModal('stance'));
+  el('btn-reset-stock-quick')?.addEventListener('click', resetBuildToStock);
+  el('btn-acc-reset-stock')?.addEventListener('click', resetBuildToStock);
+  el('btn-acc-close')?.addEventListener('click', closeAccModal);
+  el('btn-acc-apply-close')?.addEventListener('click', closeAccModal);
+  el('acc-modal')?.addEventListener('click', (e) => {
+    if (e.target === el('acc-modal')) closeAccModal();
+  });
+  el('acc-search')?.addEventListener('input', (e) => {
+    state.accModalSearch = e.target.value || '';
+    renderAccModal();
+  });
+
   // Saved Setups controls
   el('setup-select').addEventListener('change', updateSetupDescription);
   el('btn-load-setup').addEventListener('click', () => applySavedSetup(el('setup-select').value));
@@ -2144,14 +2664,16 @@ function bindEvents() {
   el('btn-save-setup').addEventListener('click', async () => {
     const name = el('setup-new-name').value.trim();
     if (!name) return;
+    const stDesc = isStockStance(state.stance) ? '' : ` · ${formatStanceText(state.stance)}`;
     const saved = await api('/api/setups', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name,
-        description: `${state.selectedPartIds.size} active parts`,
+        description: `${state.selectedPartIds.size} active parts${stDesc}`,
         part_ids: Array.from(state.selectedPartIds),
         part_offsets: activeOffsetsPayload(),
+        stance: normalizeStanceClient(state.stance),
       }),
     });
     el('setup-new-name').value = '';
@@ -2177,6 +2699,7 @@ function bindEvents() {
       preset: el('run-preset').value,
       part_ids: Array.from(state.selectedPartIds),
       part_offsets: activeOffsetsPayload(),
+      stance: normalizeStanceClient(state.stance),
       speed_mph: parseFloat(el('run-speed').value),
       yaw_deg: parseFloat(el('run-yaw').value),
       n_cores: parseInt(el('run-cores').value, 10),
@@ -2346,7 +2869,7 @@ function bindEvents() {
     btn.addEventListener('click', () => setV3DCamera(btn.dataset.v3dCam));
   });
 
-  // Keyboard shortcuts (Esc to close lightbox or 3D viewer, Left/Right arrows in lightbox)
+  // Keyboard shortcuts (Esc to close lightbox, 3D viewer, or Accessories modal; Left/Right arrows in lightbox)
   window.addEventListener('keydown', (e) => {
     if (!el('img-lightbox').classList.contains('hidden')) {
       if (e.key === 'Escape') closeLightbox();
@@ -2354,6 +2877,8 @@ function bindEvents() {
       else if (e.key === 'ArrowRight') el('lb-next').click();
     } else if (!el('viewer3d-modal').classList.contains('hidden')) {
       if (e.key === 'Escape') close3DViewer();
+    } else if (!el('acc-modal')?.classList.contains('hidden')) {
+      if (e.key === 'Escape') closeAccModal();
     }
   });
 }
