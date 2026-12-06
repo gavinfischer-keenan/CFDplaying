@@ -641,46 +641,46 @@ def compute_surface_drag_density_pa(tri_pv) -> np.ndarray:
 
 
 def _classify_zone(pos: list[float], meta: dict[str, Any]) -> tuple[str, str]:
-    """Map a 3D (x, y, z) coordinate on the Ridgeline to a human-readable zone + tailored aerodynamic fix."""
+    """Map a 3D (x, y, z) coordinate on the Ridgeline to a human-readable zone + general aerodynamic guidance."""
     x, y, z = pos
     if z > 1.72 and x < 2.55:
         return (
-            "Front Roof Fairing & GrandTour Lo Nose",
-            "Bridge the 5in gap between the Cleaver front fairing and GrandTour Lo nose with a smooth continuous ramp (Mod 15) + seal fairing bottom edge to roof.",
+            "Front Roof Fairing & Cargo Box Nose",
+            "High stagnation and flow separation at the rack leading edge / cargo box nose — shaping a smooth swept fairing or sealing the fairing-to-roof gap helps guide air cleanly over and around the box.",
         )
     if z > 1.87 and y > 0.65 and x > 2.8:
         return (
-            "Passenger-Side 78in 270° Awning Nose/Wake",
-            "Add an 8in parabolic nose cone fairing cap to the blunt 7x7.5in awning front face (Mod 16 — ~40-50% drag reduction on awning).",
+            "Passenger-Side 78in Awning Nose / Wake",
+            "Blunt rectangular awning front face creates strong leading-edge separation — adding a tapered rounded nose fairing or tucking it behind upstream shelter cuts drag significantly.",
         )
     if z > 1.87 and y < -0.45 and x > 3.7:
         return (
             "Driver-Side 5-Gal Hot Water Tank Zone",
-            "Add the 5in octagonal nose cap + 8in boat-tail cone (Mod 17) and compare 0° straight vs 5.7° offset in Batch Compare.",
+            "Flow transition past the driver-side water tank — compare straight vs. angled mounting and inspect top-down velocity slices to see how it aligns with the cab/box wake.",
         )
     if 1.25 <= z <= 1.88 and x > 3.6 and abs(y) > 0.55:
         return (
             "Vantech Round Bed Rack Uprights & Crossbars",
-            "Snap-on NACA-0038 teardrop airfoil sleeves (Mod 14) over the 4 round Vantech posts cut cylinder drag 70-80% (~35-50 N saved) AND silence all 28 adjustment holes at once!",
+            "Round vertical tubes and open adjustment holes shed strong wake vortices and wind noise — streamlining the uprights into teardrop/oval profiles and capping open holes cuts cylinder drag and whistling.",
         )
     if z < 0.50 and 1.2 < x < 3.6 and abs(y) > 0.70:
         return (
-            "Lower Rocker & Ionic 3in Nerf Bars",
-            "Round 3in tubes sit in fast underbody/rocker shear flow (~16 N + door rumble). Run '08. No Nerf Bars' or add a small front end-fairing.",
+            "Lower Rocker & Side Step / Nerf Bars",
+            "Round 3in tubes sit in fast rocker shear flow — compare with vs. without nerf bars or inspect the Underbody & Bumper/Hubs streamers to see wheel-wake interaction.",
         )
     if x < 0.85:
         return (
             "Front Bumper / Grille Stagnation",
-            "Normal OEM front stagnation (baseline vehicle frontal pressure — not caused by roof/bed mods).",
+            "Normal OEM front stagnation (baseline vehicle frontal pressure — not caused by roof/bed add-ons).",
         )
     if x > 3.6 and z <= 1.72:
         return (
             "Open Pickup Bed Vortex & Tailgate Wake",
-            "Strong swirling recirculation behind cab window — a soft/hard tonneau cover or bed-gap fairing significantly reduces low-frequency buffeting & drag.",
+            "Strong swirling recirculation behind the cab window — a tonneau cover, bed-gap deflector, or downward-angled rear crossbar flow can shrink this low-pressure wake.",
         )
     return (
         "Cab Roof / Side Mirror / A-Pillar Wake",
-        "High-speed acceleration over A-pillars & rack side rails — sealing Cleaver T-slots and side gaps cuts high-frequency wind roar.",
+        "High-speed acceleration over A-pillars & rack side rails — sealing open rack T-slots and under-rail side gaps cuts turbulent wake and high-frequency wind roar.",
     )
 
 

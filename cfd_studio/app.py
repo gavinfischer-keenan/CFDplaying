@@ -441,7 +441,13 @@ def api_delete_part(part_id: str) -> dict[str, Any]:
     pdir = Path(part["stl_path"]).parent
     if pdir.exists() and str(pdir).startswith(str(LIBRARY_DIR)):
         shutil.rmtree(pdir, ignore_errors=True)
-    return {"deleted": True, "id": part_id}
+    # Remove any Saved Setups that depended on this deleted part so ghost setups never linger
+    setups = get_setting("saved_setups", []) or []
+    kept = [s for s in setups if part_id not in (s.get("part_ids") or [])]
+    removed_setups = len(setups) - len(kept)
+    if removed_setups:
+        set_setting("saved_setups", kept)
+    return {"deleted": True, "id": part_id, "removed_dependent_setups": removed_setups}
 
 
 @app.post("/api/probes/preview")

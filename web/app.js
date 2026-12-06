@@ -950,11 +950,12 @@ function renderPartsList() {
 
   host.querySelectorAll('.btn-del-part').forEach(btn => {
     btn.addEventListener('click', async () => {
-      if (!confirm('Delete this part from the library?')) return;
+      if (!confirm('Delete this part from the library? Any saved setups using this part will also be removed.')) return;
       await api(`/api/parts/${btn.dataset.id}`, { method: 'DELETE' });
       state.selectedPartIds.delete(btn.dataset.id);
       delete state.partOffsets[btn.dataset.id];
       await loadParts(false);
+      await loadSavedSetups();
     });
   });
 }
@@ -987,20 +988,15 @@ function renderBatchSetupsGrid() {
     grid.innerHTML = '<div class="empty-state">No saved setups yet.</div>';
     return;
   }
-  const hasSolutionMods = state.savedSetups.some(s => /^1[4-8]\./.test(s.name || ''));
-  grid.innerHTML = state.savedSetups.map((s, idx) => {
-    const isSolutionMod = /^1[4-8]\./.test(s.name || '');
-    const checked = hasSolutionMods ? isSolutionMod : idx < 8;
-    return `
-    <label class="batch-item" style="${isSolutionMod ? 'border-color:rgba(34,197,94,0.45);' : ''}">
-      <input type="checkbox" class="batch-setup-chk" value="${s.id}" data-name="${s.name}" ${checked ? 'checked' : ''} />
+  grid.innerHTML = state.savedSetups.map((s) => `
+    <label class="batch-item">
+      <input type="checkbox" class="batch-setup-chk" value="${s.id}" data-name="${s.name}" />
       <div>
-        <div class="batch-item-title">${s.name}${isSolutionMod ? ' <span class="badge badge-mod" style="margin-left:4px;">MOD</span>' : ''}</div>
+        <div class="batch-item-title">${s.name}</div>
         <div class="batch-item-desc">${s.description || ''}</div>
       </div>
     </label>
-  `;
-  }).join('');
+  `).join('');
 }
 
 function updateSetupDescription() {
@@ -2215,16 +2211,6 @@ function bindEvents() {
   el('btn-run-compare').addEventListener('click', runCompare);
 
   // Batch Experiment Queue & Multi-Compare controls
-  el('btn-batch-mods')?.addEventListener('click', () => {
-    document.querySelectorAll('.batch-setup-chk').forEach(c => {
-      c.checked = /^1[4-8]\./.test(c.dataset.name || '');
-    });
-  });
-  el('btn-batch-sens')?.addEventListener('click', () => {
-    document.querySelectorAll('.batch-setup-chk').forEach(c => {
-      c.checked = /^(0[1-9]|1[0-2])\./.test(c.dataset.name || '');
-    });
-  });
   el('btn-batch-all')?.addEventListener('click', () => {
     document.querySelectorAll('.batch-setup-chk').forEach(c => { c.checked = true; });
   });
