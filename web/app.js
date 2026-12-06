@@ -15,6 +15,8 @@ const state = {
   accModalSearch: '',
   familySelectedVariant: {}, // { familyId: partId }
   viewportRefreshTimer: null,
+  vpRenderSeq: 0,
+  stlGeomCache: new Map(), // client-side THREE.BufferGeometry cache (max 48)
   savedSetups: [],
   baseTransform: null,
   runs: [],
@@ -769,13 +771,27 @@ function setCameraView(mode) {
   controls.update();
 }
 
-async function refreshViewport() {
-  // Clear existing meshes
+function disposeAssemblyOnlyMaterials() {
   while (assemblyGroup.children.length) {
     const obj = assemblyGroup.children.pop();
-    obj.geometry?.dispose();
+    // Note: geometry lives in state.stlGeomCache so we only dispose per-mesh material
     obj.material?.dispose();
   }
+}
+
+function cacheStlGeom(key, geom) {
+  state.stlGeomCache.set(key, geom);
+  if (state.stlGeomCache.size > 48) {
+    const oldestKey = state.stlGeomCache.keys().next().value;
+    const oldGeom = state.stlGeomCache.get(oldestKey);
+    oldGeom?.dispose();
+    state.stlGeomCache.delete(oldestKey);
+  }
+}
+
+async function refreshViewport() {
+  const seq = ++state.vpRenderSeq;
+  disposeAssemblyOnlyMaterials();
   while (probeGroup.children.length) {
     const obj = probeGroup.children.pop();
     obj.geometry?.dispose();
@@ -793,9 +809,12 @@ async function refreshViewport() {
   const st = normalizeStanceClient(state.stance);
   const backendStanceReady = Boolean(state.system?.stance_ready);
   const fallbackDzM = (!backendStanceReady && !isStockStance(st)) ? (computeBodyLiftInches(st) * 0.0254) : 0;
+  const tfSig = JSON.stringify(state.baseTransform || {});
+
+  el('vp-dims').textContent = `Loading 3D assembly (${activeParts.length} part${activeParts.length === 1 ? '' : 's'})...`;
 
   let modIdx = 0;
-  for (const part of activeParts) {
+  const loadItems = activeParts.map(part => {
     const color = part.role === 'base' ? 0x64748b : MOD_COLORS[modIdx++ % MOD_COLORS.length];
     const off = getPartOffset(part.id);
     const qs = new URLSearchParams({
@@ -806,28 +825,57 @@ async function refreshViewport() {
       dyaw_deg: String(off.dyaw_deg || 0),
       lift_in: String(st.lift_in || 0),
       tire_size: st.tire_size || 'stock',
-      t: String(Date.now()),
     });
-    try {
-      const geom = await stlLoader.loadAsync(`/api/parts/${part.id}/stl?${qs.toString()}`);
-      geom.computeVertexNormals();
-      const mat = new THREE.MeshStandardMaterial({
-        color,
-        metalness: part.role === 'base' ? 0.35 : 0.2,
-        roughness: part.role === 'base' ? 0.55 : 0.4,
-        side: THREE.DoubleSide,
-      });
-      const mesh = new THREE.Mesh(geom, mat);
-      if (fallbackDzM > 1e-4) {
-        mesh.position.z = fallbackDzM;
+    const cacheKey = `${part.id}|${qs.toString()}|${tfSig}`;
+    return { part, color, qs, cacheKey };
+  });
+
+  // Load all active STLs in parallel (cached geometries resolve in 0 ms!)
+  const loaded = await Promise.all(
+    loadItems.map(async (item) => {
+      try {
+        let geom = state.stlGeomCache.get(item.cacheKey);
+        if (!geom) {
+          geom = await stlLoader.loadAsync(`/api/parts/${item.part.id}/stl?${item.qs.toString()}`);
+          geom.computeVertexNormals();
+          cacheStlGeom(item.cacheKey, geom);
+        }
+        return { ...item, geom };
+      } catch (err) {
+        console.error('Failed loading STL', item.part.name, err);
+        return null;
       }
-      assemblyGroup.add(mesh);
-    } catch (err) {
-      console.error('Failed loading STL', part.name, err);
+    })
+  );
+
+  // Abort if a newer refresh superseded this one
+  if (seq !== state.vpRenderSeq) return;
+
+  disposeAssemblyOnlyMaterials();
+  for (const item of loaded) {
+    if (!item) continue;
+    const mat = new THREE.MeshStandardMaterial({
+      color: item.color,
+      metalness: item.part.role === 'base' ? 0.35 : 0.2,
+      roughness: item.part.role === 'base' ? 0.55 : 0.4,
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(item.geom, mat);
+    if (fallbackDzM > 1e-4) {
+      mesh.position.z = fallbackDzM;
     }
+    assemblyGroup.add(mesh);
   }
 
-  // Fetch probe preview & exact frontal area
+  // Show immediate 3D bounding-box dimensions right away before probe preview returns
+  const box = new THREE.Box3().setFromObject(assemblyGroup);
+  if (!box.isEmpty()) {
+    const sz = box.getSize(new THREE.Vector3());
+    const stTag = isStockStance(st) ? '' : ` · ${formatStanceText(st)}`;
+    el('vp-dims').textContent = `L ${sz.x.toFixed(2)}m (${(sz.x * 39.37).toFixed(1)}") × W ${sz.y.toFixed(2)}m × H ${sz.z.toFixed(2)}m${stTag}`;
+  }
+
+  // Fetch probe preview & exact frontal area asynchronously without blocking 3D interaction
   try {
     const info = await api('/api/probes/preview', {
       method: 'POST',
@@ -839,6 +887,7 @@ async function refreshViewport() {
         yaw_deg: 0,
       }),
     });
+    if (seq !== state.vpRenderSeq) return;
     state.probes = info.probes || [];
     if (info.extents_m) {
       const [lx, wy, hz] = info.extents_m;
@@ -918,13 +967,17 @@ async function loadTransform() {
   el('tf-scale').value = tf.unit_scale ?? 1.0;
 }
 
-async function loadParts(autoSelectAll = false) {
+async function loadParts(autoSelectAll = false, doRefresh = true) {
   state.parts = await api('/api/parts');
-  if (autoSelectAll || state.selectedPartIds.size === 0) {
+  if (autoSelectAll) {
     state.parts.forEach(p => state.selectedPartIds.add(p.id));
+  } else if (state.selectedPartIds.size === 0 && doRefresh) {
+    // Default safely to Base Truck only (never all 28 overlapping accessories!)
+    const base = state.parts.find(p => p.role === 'base');
+    if (base) state.selectedPartIds.add(base.id);
   }
   renderPartsList();
-  await refreshViewport();
+  if (doRefresh) await refreshViewport();
 }
 
 // ---------- Accessory Families, Categorization & Pop-Out Configurator ----------
@@ -2903,20 +2956,27 @@ async function loadFabricateFiles() {
 async function boot() {
   initThree();
   bindEvents();
-  await loadSystem();
-  await loadTransform();
-  await loadParts(false);
-  await loadSavedSetups();
+
+  // Fetch core metadata in parallel so the UI is interactive in <200ms (never blocks on 28 STLs!)
+  await Promise.all([
+    loadSystem(),
+    loadTransform(),
+    loadParts(false, false),
+    loadSavedSetups(),
+    loadRuns(),
+  ]);
   loadFabricateFiles();
-  if (state.savedSetups.length) {
-    await applySavedSetup(state.savedSetups[0].id);
-  } else {
-    state.parts.forEach(p => state.selectedPartIds.add(p.id));
-    renderPartsList();
-    await refreshViewport();
-  }
-  await loadRuns();
   refreshLiveTelemetry();
+
+  // Apply the first Saved Setup (or Base Truck only) and load its 3D STLs once in parallel
+  if (state.savedSetups.length) {
+    applySavedSetup(state.savedSetups[0].id);
+  } else {
+    const base = state.parts.find(p => p.role === 'base');
+    if (base) state.selectedPartIds.add(base.id);
+    renderPartsList();
+    refreshViewport();
+  }
 
   // Periodic polling for live status & active solver telemetry (paused when tab is backgrounded)
   setInterval(async () => {
