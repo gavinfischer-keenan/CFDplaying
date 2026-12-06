@@ -188,33 +188,39 @@ def compute_smoke_rakes(meta: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "end": [-0.55, 0.88, 2.22],
             "n_points": 18,
         },
-        # 5 Horizontal / Zone Smoke Rakes (Ground -> Grille -> Mid-Doors -> Rack Gaps -> Bed Vortex)
+        # 6 Horizontal / Zone Smoke Rakes (Underbody -> Lower Bumper/Hubs -> Mid-Grille -> Upper Doors -> Roof/Rack -> Bed Vortex)
         "rake_h1_underbody": {
             "label": "H1: Underbody, Wheels & Nerf Bars (Z=0.28m)",
             "start": [-0.55, -1.08, 0.28],
             "end": [-0.55, 1.08, 0.28],
             "n_points": 20,
         },
+        "rake_h_bumper": {
+            "label": "H2: Lower Bumper, Wheel Hubs & Hitch Step (Z=0.50m)",
+            "start": [-0.55, -1.08, 0.50],
+            "end": [-0.55, 1.08, 0.50],
+            "n_points": 22,
+        },
         "rake_h_grille": {
-            "label": "H2: Mid-Grille, Headlights & Lower Doors (Z=0.72m)",
+            "label": "H3: Mid-Grille, Headlights & Lower Doors (Z=0.72m)",
             "start": [-0.55, -1.08, 0.72],
             "end": [-0.55, 1.08, 0.72],
             "n_points": 22,
         },
         "rake_h2_doors": {
-            "label": "H3: Upper Doors, Mirrors & Bed Rail (Z=1.08m)",
+            "label": "H4: Upper Doors, Mirrors & Bed Rail (Z=1.08m)",
             "start": [-0.55, -1.08, 1.08],
             "end": [-0.55, 1.08, 1.08],
             "n_points": 18,
         },
         "rake_h3_rack_gaps": {
-            "label": "H4: Under-Rack & Fairing Gap Zoom (Z=1.78m)",
-            "start": [1.65, -0.66, 1.78],
-            "end": [1.65, 0.66, 1.78],
-            "n_points": 18,
+            "label": "H5: Front-to-Roof Rack & Fairing Flow (Z=1.83m)",
+            "start": [-0.55, -0.82, 1.83],
+            "end": [-0.55, 0.82, 1.83],
+            "n_points": 20,
         },
         "rake_h4_bed": {
-            "label": "H5: Pickup Bed Vortex & Vantech Wake (Z=1.45m)",
+            "label": "H6: Pickup Bed Vortex & Vantech Wake (Z=1.45m)",
             "start": [3.58, -0.76, 1.45],
             "end": [3.58, 0.76, 1.45],
             "n_points": 18,
