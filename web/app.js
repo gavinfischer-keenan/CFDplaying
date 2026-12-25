@@ -1059,31 +1059,63 @@ const ACCESSORY_FAMILIES = [
     variantLabel: (p) => (/flipped|out/i.test(p.name) ? 'Flipped Out (+16" Tailgate Open)' : 'Stowed Inside Bed (Tailgate Closed)'),
     variantOrder: (p) => (/stowed|inside/i.test(p.name) ? 0 : 1),
   },
+  {
+    id: 'wedge_rtt',
+    title: 'Low-Profile Aluminum Wedge RTT (82×50×7")',
+    brand: 'Overland RTT',
+    category: 'cargo',
+    description: 'Clamshell aluminum wedge rooftop tent (iKamper BDV / Roofnest Falcon class). Compare Low tucked behind cab vs. Mid vs. High cab-over.',
+    match: (p) => /wedge\s*rtt/i.test(p.name),
+    variantLabel: (p) => {
+      if (/12\.5|low/i.test(p.name)) return '12.5" Low Rack (Tucked Behind Cab)';
+      if (/18\.5|mid/i.test(p.name)) return '18.5" Mid Rack (Cab-Flush)';
+      return '24.5" High Rack (Cab-Over)';
+    },
+    variantOrder: (p) => (/12\.5|low/i.test(p.name) ? 0 : /18\.5|mid/i.test(p.name) ? 1 : 2),
+  },
+  {
+    id: 'hitch_cargo_carrier',
+    title: 'Rear Hitch Cargo Carrier (60×20")',
+    brand: 'Hitch Cargo',
+    category: 'cargo',
+    description: '2" receiver steel cargo basket behind tailgate. Compare Empty Basket vs. Loaded (2 Storage Totes & 45-qt Cooler).',
+    match: (p) => /hitch\s*cargo/i.test(p.name),
+    variantLabel: (p) => (/loaded/i.test(p.name) ? 'Loaded (2 Totes & 45-qt Cooler)' : 'Empty Steel Basket'),
+    variantOrder: (p) => (/loaded/i.test(p.name) ? 1 : 0),
+  },
 ];
 
 function classifyStandalonePart(p) {
   if (p.role === 'base') return { category: 'base', brand: 'Base Vehicle', desc: 'Fixed reference vehicle body & wheels (lift/tire stance modifies this automatically).' };
   const n = p.name || '';
-  if (/milesrunner|flated|gaia|camper|topper|cap\b/i.test(n)) {
+  if (/milesrunner|flated|gaia|fiberglass|tonneau|camper|topper|cap\b/i.test(n)) {
     const brand = /milesrunner/i.test(n) ? 'MilesRunner'
       : /flated/i.test(n) ? 'FLATED Air-Topper'
       : /gaia/i.test(n) ? 'GAIA Campers'
-      : 'Truck Cap / Camper';
-    return { category: 'bed_racks', brand, desc: p.notes || 'Truck bed cap or overland camper shell for 2017–2026 Honda Ridgeline 5\'4" bed.' };
+      : /fiberglass|are\s*\/\s*leer/i.test(n) ? 'ARE / Leer'
+      : /honda\s*oem/i.test(n) ? 'Honda OEM'
+      : 'Truck Cap / Cover';
+    return { category: 'bed_racks', brand, desc: p.notes || 'Truck bed cover, cap, or overland camper shell for 2017–2026 Honda Ridgeline 5\'4" bed.' };
   }
-  if (/roof\s*rack|cross\s*bar/i.test(n) || p.category === 'roof_rack') {
-    return { category: 'roof_racks', brand: 'Roof Rack', desc: p.notes || 'Roof-mounted rack or crossbar assembly.' };
+  if (/roof\s*rack|roof\s*rails|cross\s*bar/i.test(n) || p.category === 'roof_rack') {
+    const brand = /honda\s*oem/i.test(n) ? 'Honda OEM' : 'Roof Rack';
+    return { category: 'roof_racks', brand, desc: p.notes || 'Roof-mounted rack or crossbar assembly.' };
   }
-  if (/grandtour|roof\s*basket|awning|water\s*tank|gazelle|tent|toolbox|cargo/i.test(n) || p.category === 'top_box') {
+  if (/grandtour|roof\s*basket|awning|water\s*tank|gazelle|tent|rtt|toolbox|cargo|bike/i.test(n) || p.category === 'top_box') {
     const brand = /honda\s*oem/i.test(n) ? 'Honda OEM · CampingRandy'
-      : /grandtour/i.test(n) ? 'Inno / Cargo Box'
+      : /grandtour/i.test(n) ? 'Yakima / Cargo Box'
       : /openroad/i.test(n) ? 'OpenRoad Overland'
       : /gazelle/i.test(n) ? 'Gazelle Tents'
+      : /bike/i.test(n) ? 'Hitch Bike Rack'
+      : /rtt/i.test(n) ? 'Overland RTT'
       : 'Cargo & Overland';
-    return { category: 'cargo', brand, desc: p.notes || 'Roof or bed-mounted cargo / camping gear.' };
+    return { category: 'cargo', brand, desc: p.notes || 'Roof, bed, or hitch-mounted cargo / camping gear.' };
   }
   const brand = /honda\s*oem/i.test(n) ? 'Honda OEM · CampingRandy'
     : /ionic/i.test(n) ? 'Ionic'
+    : /rain\s*guard/i.test(n) ? 'Honda OEM / WeatherTech'
+    : /ditch\s*light/i.test(n) ? 'Overland Lighting'
+    : /bull\s*bar/i.test(n) ? 'Front Protection'
     : 'Exterior Mod';
   return { category: 'oem_exterior', brand, desc: p.notes || 'Exterior aero, protection, or step accessory.' };
 }

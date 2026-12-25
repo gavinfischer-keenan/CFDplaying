@@ -48,10 +48,15 @@ BASE_VEHICLE_DEFAULTS: dict[str, Any] = {
 DEFAULT_WEIGHT_PATTERNS: list[tuple[str, float, bool]] = [
     # (regex pattern, default_lbs, counts_toward_roof_load)
     (r"gaia", 285.0, False),
+    (r"hard\s*fiberglass|are\s*/\s*leer", 185.0, False),
     (r"wildtop.*safari", 105.0, False),
     (r"wildtop", 115.0, False),
     (r"flated|mr53", 58.0, False),
     (r"milesrunner", 44.0, False),
+    (r"tonneau", 68.0, False),
+    (r"wedge\s*rtt", 135.0, True),
+    (r"soft.?shell.*rtt", 125.0, True),
+    (r"roof\s*rails.*crossbars", 24.0, True),
     (r"cleaver", 48.0, True),
     (r"vantech", 45.0, False),
     (r"trukd.*double", 72.0, False),
@@ -65,6 +70,12 @@ DEFAULT_WEIGHT_PATTERNS: list[tuple[str, float, bool]] = [
     (r"water\s*tank", 54.0, True),      # 5 gal water (~42 lbs) + tank (~12 lbs)
     (r"gazelle|tent", 30.0, True),
     (r"toolbox", 65.0, False),
+    (r"hitch\s*cargo.*loaded", 145.0, False),
+    (r"hitch\s*cargo", 42.0, False),
+    (r"bike.*rack", 115.0, False),
+    (r"bull\s*bar", 45.0, False),
+    (r"ditch\s*light", 6.0, False),
+    (r"rain\s*guard|vent\s*visor", 4.0, False),
     (r"nerf\s*bar|step\s*bar", 42.0, False),
     (r"hitch\s*step", 18.0, False),
     (r"bed\s*extender", 16.0, False),
