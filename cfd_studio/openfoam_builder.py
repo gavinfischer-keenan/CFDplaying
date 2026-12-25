@@ -1135,7 +1135,7 @@ wallDist
     fv_schemes_transient = FOAM_HEADER.format(cls="dictionary", location="system", obj="fvSchemes") + """
 ddtSchemes
 {
-    default         backward;
+    default         Euler;
 }
 gradSchemes
 {
@@ -1145,7 +1145,7 @@ gradSchemes
 divSchemes
 {
     default         none;
-    div(phi,U)      Gauss LUST grad(U);
+    div(phi,U)      Gauss linearUpwindV grad(U);
     div(phi,k)      Gauss limitedLinear 1;
     div(phi,omega)  Gauss limitedLinear 1;
     div((nuEff*dev2(T(grad(U))))) Gauss linear;
@@ -1260,7 +1260,7 @@ PIMPLE
 {
     nOuterCorrectors 2;
     nCorrectors      2;
-    nNonOrthogonalCorrectors 1;
+    nNonOrthogonalCorrectors 2;
     pRefCell         0;
     pRefValue        0;
 }

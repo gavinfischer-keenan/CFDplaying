@@ -74,6 +74,8 @@ def parse_force_coeffs(case_dir: Path) -> dict[str, Any]:
                 idx_cmp = header_cols.index("CmPitch") if "CmPitch" in header_cols else None
                 idx_cmy = header_cols.index("CmYaw") if "CmYaw" in header_cols else None
                 if idx_cd < len(nums) and idx_cl < len(nums):
+                    if not math.isfinite(nums[idx_cd]) or abs(nums[idx_cd]) > 20.0:
+                        continue
                     times.append(nums[0])
                     cds.append(nums[idx_cd])
                     cls.append(nums[idx_cl])
@@ -83,6 +85,8 @@ def parse_force_coeffs(case_dir: Path) -> dict[str, Any]:
                     cm_yaws.append(nums[idx_cmy] if (idx_cmy is not None and idx_cmy < len(nums)) else 0.0)
             else:
                 # Standard OpenFOAM ESI order: Time Cd Cs Cl CmRoll CmPitch CmYaw
+                if not math.isfinite(nums[1]) or abs(nums[1]) > 20.0:
+                    continue
                 times.append(nums[0])
                 cds.append(nums[1])
                 css.append(nums[2])

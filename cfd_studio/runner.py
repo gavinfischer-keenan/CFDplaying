@@ -23,6 +23,7 @@ RESIDUAL_RE = re.compile(
     r"Solving for (Ux|Uy|Uz|p|k|omega), Initial residual = ([0-9.eE+-]+)"
 )
 TIME_RE = re.compile(r"^Time = ([0-9.eE+-]+)")
+COURANT_MAX_RE = re.compile(r"Courant Number.*max:\s*([0-9.eE+-]+|nan|inf)", re.IGNORECASE)
 
 
 class CFDJobRunner:
@@ -139,11 +140,30 @@ class CFDJobRunner:
             update_run(run_id, pid=proc.pid)
 
             assert proc.stdout is not None
+            blown_up_msg = ""
             for line in proc.stdout:
                 lf.write(line)
                 mf.write(line)
 
                 if parse_telemetry:
+                    m_co = COURANT_MAX_RE.search(line)
+                    if m_co:
+                        try:
+                            co_val = float(m_co.group(1))
+                            if not (co_val == co_val) or co_val > 1e4:
+                                blown_up_msg = f"Transient solver diverged (max Courant = {m_co.group(1)} at t={current_time:g})."
+                                try:
+                                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                                except Exception:
+                                    proc.terminate()
+                                break
+                        except ValueError:
+                            blown_up_msg = f"Transient solver diverged (max Courant = {m_co.group(1)} at t={current_time:g})."
+                            try:
+                                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                            except Exception:
+                                proc.terminate()
+                            break
                     m_t = TIME_RE.match(line.strip())
                     if m_t:
                         if step_res and current_time > 0:
@@ -194,6 +214,8 @@ class CFDJobRunner:
 
         if self._is_cancelled(run_id):
             raise RuntimeError("Run cancelled by user")
+        if blown_up_msg:
+            raise RuntimeError(blown_up_msg)
         if ret != 0:
             tail = ""
             try:
