@@ -2641,6 +2641,7 @@ function getWbPayloadCfg() {
     rear_pass_lbs: parseFloat(el('wb-rpass')?.value || '0') || 0,
     bed_cargo_lbs: parseFloat(el('wb-bed-cargo')?.value || '0') || 0,
     roof_cargo_lbs: parseFloat(el('wb-roof-cargo')?.value || '0') || 0,
+    corner_g: parseFloat(el('wb-corner-g')?.value || '0.35') || 0.35,
   };
 }
 
@@ -2689,6 +2690,11 @@ function renderStabilityResults(res) {
   const dCgSign = s.delta_cg_height_in >= 0 ? '+' : '';
   const dTipSign = s.delta_tip_dyn_deg >= 0 ? '+' : '';
   const latStr = Math.abs(s.cg_lat_in) < 0.05 ? 'Centered' : `${Math.abs(s.cg_lat_in).toFixed(1)}" ${s.cg_lat_in < 0 ? 'Drv' : 'Pass'}`;
+  const cornerG = s.corner_g ?? (parseFloat(el('wb-corner-g')?.value || '0.35') || 0.35);
+  const rollGradTxt = s.roll_gradient_deg_per_g != null
+    ? ` · Body Roll ${s.roll_gradient_deg_per_g}°/g (stock ${s.stock_roll_gradient_deg_per_g}°/g)`
+    : '';
+  const curveRollTxt = s.roll_angle_curve_deg != null ? ` · Lean ${s.roll_angle_curve_deg}°` : '';
   el('wb-kpis').innerHTML = `
     <div class="kpi-card">
       <div class="kpi-label">Gross Loaded Weight</div>
@@ -2716,14 +2722,14 @@ function renderStabilityResults(res) {
       <div class="kpi-sub">50% unload @ ${s.gust_warn_70_straight_mph} mph · 50mph gust = ${s.side_force_70mph_50gust_lbf} lbf</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">70 mph Curve (0.35g) Gust</div>
+      <div class="kpi-label">70 mph Curve (${cornerG.toFixed(2)}g) Gust</div>
       <div class="kpi-val ${s.gust_tip_70_curve_mph < 55 ? 'kpi-bad' : ''}">${s.gust_tip_70_curve_mph} mph</div>
-      <div class="kpi-sub">75% warn @ ${s.gust_warn_70_curve_mph} mph · Sail ${s.side_area_ft2} ft²</div>
+      <div class="kpi-sub">75% warn @ ${s.gust_warn_70_curve_mph} mph${curveRollTxt} · Sail ${s.side_area_ft2} ft²</div>
     </div>
   `;
 
   // Balance bars
-  el('wb-sail-meta').textContent = `Side Sail Area: ${s.side_area_ft2} ft² (${s.side_area_m2} m²) · Wind CP Height: ${s.side_cp_height_in}" · Roof Load: ${Math.round(s.roof_load_lbs)} lbs`;
+  el('wb-sail-meta').textContent = `Side Sail Area: ${s.side_area_ft2} ft² (${s.side_area_m2} m²) · Wind CP: ${s.side_cp_height_in}" · Roof Load: ${Math.round(s.roof_load_lbs)} lbs${rollGradTxt}`;
   el('wb-balance-bars').innerHTML = `
     <div class="wb-bar-card">
       <div class="wb-bar-labels">
@@ -2848,7 +2854,7 @@ function renderStabilityResults(res) {
   };
 
   makeGustPlot('wb-gust-straight-chart', cw.unloading_straight_pct, 'Straight Highway (0.0 g) — 100% = Windward Wheel Lift');
-  makeGustPlot('wb-gust-curve-chart', cw.unloading_curve_035g_pct, 'Highway Curve / Evasive Lane Change (0.35 g) + Gust');
+  makeGustPlot('wb-gust-curve-chart', cw.unloading_curve_035g_pct, `Highway Curve / Swerve (${cornerG.toFixed(2)} g) + Crosswind Gust`);
 }
 
 // ---------- Event Listeners & Navigation ----------
@@ -3067,7 +3073,7 @@ function bindEvents() {
   el('btn-refresh-runs').addEventListener('click', () => { loadRuns(); refreshLiveTelemetry(); });
 
   // Tab 5: Weight & Balance / Tip-Over controls
-  for (const id of ['wb-curb', 'wb-driver', 'wb-fpass', 'wb-rpass', 'wb-bed-cargo', 'wb-roof-cargo', 'wb-cfd-run']) {
+  for (const id of ['wb-curb', 'wb-driver', 'wb-fpass', 'wb-rpass', 'wb-bed-cargo', 'wb-roof-cargo', 'wb-cfd-run', 'wb-corner-g']) {
     el(id)?.addEventListener('change', refreshStabilityAnalysis);
   }
   el('btn-wb-recalc')?.addEventListener('click', refreshStabilityAnalysis);

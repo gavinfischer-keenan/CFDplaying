@@ -37,7 +37,10 @@ BASE_VEHICLE_DEFAULTS: dict[str, Any] = {
     "x_rear_axle_m": 4.1293,            # Measured directly from base CAD rear wheel hub
     "stock_track_m": 1.684,             # 66.3" factory track width
     "unsprung_wheels_lbs": 240.0,       # ~60 lbs/corner stock 18" wheel + 245/60R18 tire
-    "roll_compliance_factor": 0.88,     # Suspension body-roll & tire sidewall compliance (dynamic vs rigid tip)
+    "roll_stiffness_nm_rad": 65000.0,   # Mk2 Ridgeline unibody coil-spring + swaybar total roll stiffness [N*m/rad]
+    "roll_center_z_m": 0.30,            # Nominal front/rear average roll center height above road [m]
+    "tire_sidewall_factor": 0.95,       # Tire contact-patch lateral compliance under high load transfer
+    "max_susp_roll_deg": 16.0,          # Bump-stop / swaybar max suspension body lean angle [deg]
     "base_side_area_m2": 5.35,          # Mk2 Ridgeline side silhouette area [m^2]
     "base_side_cp_x_m": 2.48,           # Side aerodynamic pressure center X [m]
     "base_side_cp_z_m": 0.96,           # Side aerodynamic pressure center Z [m]
@@ -240,10 +243,47 @@ def analyze_weight_balance_stability(
     z_wheel_now = z_wheel_stock + tire_od_gain_m
     extra_tire_lbs = TIRE_EXTRA_WEIGHT_LBS.get(st["tire_size"], 0.0)
 
-    # Stock empty reference metrics for delta comparison
+    # Stock empty reference metrics (with true coil-spring suspension body roll!)
+    k_phi = float(veh["roll_stiffness_nm_rad"])
+    z_rc_stock = float(veh["roll_center_z_m"])
+    z_rc_now = z_rc_stock + tire_od_gain_m
+    tsf = float(veh["tire_sidewall_factor"])
+    max_roll_rad = math.radians(float(veh["max_susp_roll_deg"]))
+
+    def _spring_roll_gradient_rad_per_g(m_sprung_kg: float, z_cg_s: float, z_rc: float) -> tuple[float, float]:
+        """Return (roll_gradient_rad_per_g, h_roll_m) from K_phi - m_s*g*h_roll."""
+        h_roll = max(0.05, z_cg_s - z_rc)
+        m_grav_pend = m_sprung_kg * G_ACCEL * h_roll
+        k_eff = max(8000.0, k_phi - m_grav_pend)
+        return m_grav_pend / k_eff, h_roll
+
+    def _dynamic_tip_angle_deg(half_track_m: float, total_m_kg: float, z_cg_tot: float, m_sprung_kg: float, z_cg_s: float, z_rc: float) -> float:
+        """Solve exact off-camber trail tip-over angle including coil-spring body roll CG shift."""
+        rg, h_roll = _spring_roll_gradient_rad_per_g(m_sprung_kg, z_cg_s, z_rc)
+        # Binary search bank angle theta where M_tip(theta) == M_stab(theta)
+        lo, hi = 0.0, math.radians(65.0)
+        for _ in range(22):
+            th = 0.5 * (lo + hi)
+            # Suspension leans downhill under lateral component g*sin(theta)
+            phi = min(max_roll_rad, rg * math.sin(th))
+            dy_roll = (m_sprung_kg / max(total_m_kg, 1.0)) * h_roll * math.sin(phi)
+            eff_arm = max(0.05, half_track_m * tsf - dy_roll)
+            m_tip = total_m_kg * G_ACCEL * math.sin(th) * z_cg_tot
+            m_stab = total_m_kg * G_ACCEL * math.cos(th) * eff_arm
+            if m_tip < m_stab:
+                lo = th
+            else:
+                hi = th
+        return math.degrees(lo)
+
     stock_ssf = veh["stock_track_m"] / (2.0 * z_stock_cg)
     stock_tip_rigid_deg = math.degrees(math.atan(stock_ssf))
-    stock_tip_dyn_deg = math.degrees(math.atan(stock_ssf * veh["roll_compliance_factor"]))
+    stock_m_sprung_kg = sprung_lbs * LBS_TO_KG
+    stock_rg_rad, _ = _spring_roll_gradient_rad_per_g(stock_m_sprung_kg, z_sprung_stock, z_rc_stock)
+    stock_roll_grad_deg_g = math.degrees(stock_rg_rad)
+    stock_tip_dyn_deg = _dynamic_tip_angle_deg(
+        0.5 * veh["stock_track_m"], curb_lbs * LBS_TO_KG, z_stock_cg, stock_m_sprung_kg, z_sprung_stock, z_rc_stock
+    )
 
     # Build Aircraft-Style Weight & Balance line items
     items: list[dict[str, Any]] = [
@@ -366,12 +406,20 @@ def analyze_weight_balance_stability(
     side_cp_x = side_mx / max(side_area_total, 1e-6)
     side_cp_z = side_mz / max(side_area_total, 1e-6)
 
-    # Sum exact 3D CG
+    # Sum exact 3D CG (total AND sprung-only for true coil-spring roll dynamics!)
     total_lbs = sum(it["weight_lbs"] for it in items)
     total_kg = total_lbs * LBS_TO_KG
     x_cg = sum(it["weight_lbs"] * it["x_m"] for it in items) / max(total_lbs, 1e-6)
     y_cg = sum(it["weight_lbs"] * it["y_m"] for it in items) / max(total_lbs, 1e-6)
     z_cg = sum(it["weight_lbs"] * it["z_m"] for it in items) / max(total_lbs, 1e-6)
+
+    sprung_items = [it for it in items if it["id"] != "base_wheels"]
+    sprung_total_lbs = sum(it["weight_lbs"] for it in sprung_items)
+    sprung_total_kg = sprung_total_lbs * LBS_TO_KG
+    z_cg_sprung = sum(it["weight_lbs"] * it["z_m"] for it in sprung_items) / max(sprung_total_lbs, 1e-6)
+    roll_grad_rad_g, h_roll_m = _spring_roll_gradient_rad_per_g(sprung_total_kg, z_cg_sprung, z_rc_now)
+    roll_grad_deg_g = math.degrees(roll_grad_rad_g)
+    k_eff_roll = max(8000.0, k_phi - sprung_total_kg * G_ACCEL * h_roll_m)
 
     # Axle & Left/Right weight distribution
     rear_frac = max(0.05, min(0.95, (x_cg - x_front) / wheelbase_m))
@@ -385,25 +433,38 @@ def analyze_weight_balance_stability(
     drv_side_lbs = total_lbs * drv_frac
     pass_side_lbs = total_lbs * pass_frac
 
-    # Static Stability Factor (SSF) & Off-Camber Tip-Over Angles (Driver vs Passenger Downhill)
+    # Static Stability Factor (SSF) & True Coil-Spring Roll-Adjusted Off-Camber Tip-Over Angles
     half_t = 0.5 * eff_track_m
-    rcf = veh["roll_compliance_factor"]
     ssf_sym = eff_track_m / (2.0 * z_cg)
-    # Worst-case effective half-track considering lateral CG offset
     half_t_pass_down = max(0.1, half_t - y_cg)   # tilting toward Passenger (+Y)
     half_t_drv_down = max(0.1, half_t + y_cg)    # tilting toward Driver (-Y)
     tip_pass_rigid_deg = math.degrees(math.atan(half_t_pass_down / z_cg))
     tip_drv_rigid_deg = math.degrees(math.atan(half_t_drv_down / z_cg))
-    tip_pass_dyn_deg = math.degrees(math.atan((half_t_pass_down / z_cg) * rcf))
-    tip_drv_dyn_deg = math.degrees(math.atan((half_t_drv_down / z_cg) * rcf))
+    tip_pass_dyn_deg = _dynamic_tip_angle_deg(half_t_pass_down, total_kg, z_cg, sprung_total_kg, z_cg_sprung, z_rc_now)
+    tip_drv_dyn_deg = _dynamic_tip_angle_deg(half_t_drv_down, total_kg, z_cg, sprung_total_kg, z_cg_sprung, z_rc_now)
     min_tip_dyn_deg = min(tip_pass_dyn_deg, tip_drv_dyn_deg)
-    max_lat_g = min(half_t_pass_down, half_t_drv_down) / z_cg * rcf
+
+    # Solve exact max cornering lateral G before inside wheel lifts (including coil-spring body roll!)
+    min_half_t = min(half_t_pass_down, half_t_drv_down)
+    lo_g, hi_g = 0.0, 1.8
+    for _ in range(20):
+        ag = 0.5 * (lo_g + hi_g)
+        phi_c = min(max_roll_rad, roll_grad_rad_g * ag)
+        dy_c = (sprung_total_kg / max(total_kg, 1.0)) * h_roll_m * math.sin(phi_c)
+        eff_arm_c = max(0.05, min_half_t * tsf - dy_c)
+        if ag * z_cg < eff_arm_c:
+            lo_g = ag
+        else:
+            hi_g = ag
+    max_lat_g = lo_g
+
+    # Selected curve lateral G (0.25g sweep, 0.35g ramp, 0.55g emergency swerve)
+    corner_g = max(0.10, min(0.85, float(payload_cfg.get("corner_g", 0.35) or 0.35)))
+    roll_angle_curve_deg = round(math.degrees(min(max_roll_rad, roll_grad_rad_g * corner_g)), 1)
 
     # Aerodynamic crosswind gust & cornering rollover envelope
-    # Calibrate lift coefficient & frontal area from CFD run if available
     cl_ref = float((cfd_metrics or {}).get("cl", 0.14) or 0.14)
     a_front = float((cfd_metrics or {}).get("ref_area_m2", veh["base_ref_area_m2"]) or veh["base_ref_area_m2"])
-    # Optional CFD side-force calibration if run had crosswind yaw >= 5 deg
     cfd_cy_scale = 1.0
     if cfd_metrics and abs(float(cfd_metrics.get("yaw_deg", 0.0))) >= 4.0 and abs(float(cfd_metrics.get("cs", 0.0))) > 0.05:
         beta_run = math.radians(abs(float(cfd_metrics["yaw_deg"])))
@@ -416,7 +477,7 @@ def analyze_weight_balance_stability(
     gusts_mph = [0, 15, 25, 35, 45, 55, 65, 75]
 
     def calc_unloading_pct(v_truck_mph: float, v_gust_mph: float, lat_g: float) -> tuple[float, float, float]:
-        """Return (windward_tire_unloading_pct, side_force_lbf, roll_moment_ftlb)."""
+        """Return (windward_tire_unloading_pct, side_force_lbf, roll_moment_ftlb) including real coil-spring body roll!"""
         vt = v_truck_mph * MPH_TO_MS
         vg = v_gust_mph * MPH_TO_MS
         v_rel_sq = vt * vt + vg * vg
@@ -424,29 +485,33 @@ def analyze_weight_balance_stability(
         q = 0.5 * AIR_DENSITY * v_rel_sq
         fy_n = q * side_area_total * _crosswind_cy(beta) * cfd_cy_scale
         fz_lift_n = 0.5 * AIR_DENSITY * (vt * vt) * a_front * max(-0.2, cl_ref)
-        # Effective vertical load holding the truck down (reduced by aero lift!)
         w_eff_n = max(1000.0, total_kg * G_ACCEL - fz_lift_n)
-        # Worst-case stabilizing moment (gravity resisting tip toward weaker side)
-        m_stab = w_eff_n * min(half_t_pass_down, half_t_drv_down) * rcf
-        # Overturning moment: aero crosswind side force at side_cp_z + cornering centrifugal at z_cg
+
+        # Roll torque felt by the suspension springs (about roll center Z_rc)
+        m_roll_sprung = fy_n * max(0.1, side_cp_z - z_rc_now) + (sprung_total_kg * lat_g * G_ACCEL) * h_roll_m
+        phi_roll = min(max_roll_rad, m_roll_sprung / k_eff_roll)
+        # Lateral CG shift as the tall sprung body leans on soft coil springs!
+        dy_roll = (sprung_total_kg / max(total_kg, 1.0)) * h_roll_m * math.sin(phi_roll)
+        eff_arm = max(0.05, min_half_t * tsf - dy_roll)
+
+        m_stab = w_eff_n * eff_arm
         m_aero = fy_n * side_cp_z
         m_corner = (total_kg * lat_g * G_ACCEL) * z_cg
         unload_pct = 100.0 * (m_aero + m_corner) / max(m_stab, 1.0)
         return round(unload_pct, 1), round(fy_n * 0.224809, 1), round((m_aero + m_corner) * 0.737562, 1)
 
     grid_straight = []
-    grid_curve_035g = []
+    grid_curve = []
     for g_mph in gusts_mph:
         row_s, row_c = [], []
         for s_mph in speeds_mph:
             u_s, _, _ = calc_unloading_pct(s_mph, g_mph, 0.0)
-            u_c, _, _ = calc_unloading_pct(s_mph, g_mph, 0.35)
+            u_c, _, _ = calc_unloading_pct(s_mph, g_mph, corner_g)
             row_s.append(u_s)
             row_c.append(u_c)
         grid_straight.append(row_s)
-        grid_curve_035g.append(row_c)
+        grid_curve.append(row_c)
 
-    # Compute exact 70 mph safe crosswind gust thresholds (straight & 0.35g highway curve)
     def find_gust_limit(v_mph: float, lat_g: float, target_pct: float) -> float:
         lo, hi = 0.0, 140.0
         for _ in range(18):
@@ -460,12 +525,11 @@ def analyze_weight_balance_stability(
 
     gust_warn_70_straight = find_gust_limit(70.0, 0.0, 50.0)
     gust_tip_70_straight = find_gust_limit(70.0, 0.0, 100.0)
-    gust_warn_70_curve = find_gust_limit(70.0, 0.35, 75.0)
-    gust_tip_70_curve = find_gust_limit(70.0, 0.35, 100.0)
+    gust_warn_70_curve = find_gust_limit(70.0, corner_g, 75.0)
+    gust_tip_70_curve = find_gust_limit(70.0, corner_g, 100.0)
 
-    # 70 mph + 50 mph crosswind snapshot force & moment
     u70_50_s, fy70_50_lbf, m70_50_ftlb = calc_unloading_pct(70.0, 50.0, 0.0)
-    u70_50_c, _, _ = calc_unloading_pct(70.0, 50.0, 0.35)
+    u70_50_c, _, _ = calc_unloading_pct(70.0, 50.0, corner_g)
 
     # Warnings (like aircraft W&B POH caution flags)
     warnings: list[dict[str, str]] = []
@@ -541,6 +605,10 @@ def analyze_weight_balance_stability(
             "stock_tip_dyn_deg": round(stock_tip_dyn_deg, 1),
             "delta_tip_dyn_deg": round(min_tip_dyn_deg - stock_tip_dyn_deg, 1),
             "max_corner_g": round(max_lat_g, 2),
+            "corner_g": round(corner_g, 2),
+            "roll_gradient_deg_per_g": round(roll_grad_deg_g, 1),
+            "stock_roll_gradient_deg_per_g": round(stock_roll_grad_deg_g, 1),
+            "roll_angle_curve_deg": roll_angle_curve_deg,
             "side_area_m2": round(side_area_total, 2),
             "side_area_ft2": round(side_area_total * 10.7639, 1),
             "side_cp_height_in": round(side_cp_z * M_TO_IN, 1),
@@ -563,8 +631,9 @@ def analyze_weight_balance_stability(
         "crosswind_envelope": {
             "speeds_mph": speeds_mph,
             "gusts_mph": gusts_mph,
+            "corner_g": round(corner_g, 2),
             "unloading_straight_pct": grid_straight,
-            "unloading_curve_035g_pct": grid_curve_035g,
+            "unloading_curve_035g_pct": grid_curve,
         },
         "items": items,
         "warnings": warnings,

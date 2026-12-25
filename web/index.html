@@ -602,8 +602,12 @@
             </div>
             <div class="card">
               <div class="card-header">
-                <h3>3. Highway Curve / Lane Change + Crosswind (0.35 g)</h3>
-                <span class="hint">Combined Cornering + Gust Rollover Risk</span>
+                <h3 id="wb-curve-title">3. Highway Curve / Swerve + Crosswind</h3>
+                <select id="wb-corner-g" class="slice-card-sel" title="Lateral cornering g-load">
+                  <option value="0.25">0.25 g — Highway Sweep</option>
+                  <option value="0.35" selected>0.35 g — On-Ramp / Curve</option>
+                  <option value="0.55">0.55 g — Emergency Swerve</option>
+                </select>
               </div>
               <div id="wb-gust-curve-chart" class="plot-box-md"></div>
             </div>
@@ -790,6 +794,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=5"></script>
+  <script type="module" src="/app.js?v=6"></script>
 </body>
 </html>
