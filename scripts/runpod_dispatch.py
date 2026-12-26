@@ -372,7 +372,9 @@ def bootstrap_pod_worker(ip: str, port: int) -> None:
     )
     ssh_pod(
         ip, port,
-        "tar -C /srv/cfd -xzf /tmp/truckcfd_library.tar.gz && rm -f /tmp/truckcfd_library.tar.gz && chmod -R a+rX /opt/cfd-studio/cfd_studio",
+        "tar -C /srv/cfd -xzf /tmp/truckcfd_library.tar.gz && rm -f /tmp/truckcfd_library.tar.gz && chmod -R a+rX /opt/cfd-studio/cfd_studio && "
+        "echo '=== POD RESOURCES ===' && free -h && df -h / /srv/cfd /tmp && "
+        "echo -n 'cgroup memory.max: ' && cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || true",
     )
     print(f"[worker {ip}] Bootstrap complete — ready to solve!", flush=True)
 
@@ -435,17 +437,18 @@ else:
 
 
 def requeue_on_error(job: dict[str, Any], err: str) -> None:
-    """If a RunPod pod fails mid-job, delete the failed rp* record and cleanly re-enqueue it via cfd-compute API."""
+    """If a RunPod pod fails mid-job, delete the failed rp* record and cleanly re-enqueue it."""
     run = job["run"]
     rid = run["id"]
     cfg = json.loads(run["config_json"])
     part_ids = json.loads(run["part_ids_json"])
     py = f"""
-import json, sqlite3, urllib.request
+import json, re, sqlite3, urllib.request, uuid
+from datetime import datetime, timezone
 conn = sqlite3.connect({DB_PATH!r}, timeout=30)
 conn.execute("DELETE FROM runs WHERE id=? AND status!='completed'", ({rid!r},))
 conn.commit()
-payload = json.dumps({{
+payload_obj = {{
     "name": {run['name']!r},
     "description": {run['description']!r},
     "preset": {run['preset']!r},
@@ -456,10 +459,31 @@ payload = json.dumps({{
     "yaw_deg": {float(cfg.get('yaw_deg', 0.0))},
     "n_cores": 20,
     "rotating_wheels": {bool(cfg.get('rotating_wheels', False))!r},
-}}).encode('utf-8')
-req = urllib.request.Request("http://127.0.0.1:8080/api/runs", data=payload, headers={{"Content-Type": "application/json"}}, method="POST")
-urllib.request.urlopen(req, timeout=15).read()
-print("REQUEUED_CLEANLY:", {run['name']!r})
+}}
+try:
+    req = urllib.request.Request(
+        "http://127.0.0.1:8080/api/runs",
+        data=json.dumps(payload_obj).encode('utf-8'),
+        headers={{"Content-Type": "application/json"}},
+        method="POST",
+    )
+    urllib.request.urlopen(req, timeout=15).read()
+    print("REQUEUED_VIA_API:", {run['name']!r})
+except Exception as api_exc:
+    new_id = uuid.uuid4().hex[:10]
+    slug = re.sub(r'[^a-z0-9]+', '_', {run['name']!r}.lower()).strip('_')[:48]
+    case_dir = f"/srv/cfd/cases/{{new_id}}_{{slug}}"
+    cfg_db = dict(payload_obj)
+    cfg_db.pop("name", None); cfg_db.pop("description", None); cfg_db.pop("part_ids", None)
+    conn.execute(
+        '''INSERT INTO runs (id, name, description, preset, status, progress_pct, stage_message,
+           part_ids_json, config_json, metrics_json, case_dir, error_message, pid, created_at, started_at, finished_at)
+           VALUES (?, ?, ?, ?, 'queued', 0.0, 'Requeued after worker error', ?, ?, '{{}}', ?, '', NULL, ?, NULL, NULL)''',
+        (new_id, {run['name']!r}, {run['description']!r}, {run['preset']!r}, json.dumps({part_ids!r}),
+         json.dumps(cfg_db), case_dir, datetime.now(timezone.utc).isoformat()),
+    )
+    conn.commit()
+    print("REQUEUED_VIA_SQLITE:", new_id, {run['name']!r}, "(api_err:", api_exc, ")")
 """
     subprocess.run(["ssh", "-o", "BatchMode=yes", "cfd-compute", "/opt/cfd-studio/.venv/bin/python -"], input=py, text=True)
 
@@ -553,28 +577,50 @@ if is_transient:
     shutil.copyfile(case_dir / "system" / "fvSolution.transient", case_dir / "system" / "fvSolution")
     run_step(f"{{mpi}} pimpleFoam -parallel", "log.pimpleFoam")
 
-print("[pod-step] postprocess_case ...", flush=True)
+print("[pod-step] postprocess_case (xvfb) ...", flush=True)
+pp_script = '''import json, sys
+from pathlib import Path
+sys.path.insert(0, '/opt/cfd-studio')
+from cfd_studio.postprocess import postprocess_case
+from cfd_studio.diagnostics import run_zero_recompute_diagnostics
+case_dir = Path({case_dir!r})
+meta = json.loads((case_dir / 'case_meta.json').read_text(encoding='utf-8'))
 metrics = postprocess_case(case_dir, meta)
 try:
     run_zero_recompute_diagnostics(case_dir, meta)
 except Exception as exc:
-    print("DIAG_WARN:", exc, flush=True)
-(case_dir / "metrics.json").write_text(json.dumps(metrics), encoding="utf-8")
-print("JOB_COMPLETE_OK", {rid!r}, "Cd=", metrics.get("cd"), "Fd=", metrics.get("drag_n"), flush=True)
+    print('DIAG_WARN:', exc, flush=True)
+(case_dir / 'metrics.json').write_text(json.dumps(metrics), encoding='utf-8')
+print('JOB_COMPLETE_OK', {rid!r}, 'Cd=', metrics.get('cd'), 'Fd=', metrics.get('drag_n'), flush=True)
+'''
+(case_dir / "_run_post.py").write_text(pp_script, encoding="utf-8")
+p_pp = subprocess.run(["xvfb-run", "-a", "/opt/cfd-studio/.venv/bin/python", str(case_dir / "_run_post.py")])
+if p_pp.returncode != 0:
+    raise RuntimeError(f"Postprocess failed with rc={{p_pp.returncode}}")
 """
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as jf:
         json.dump(job, jf)
         jpath = jf.name
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as sf:
+        sf.write(remote_runner)
+        spath = sf.name
     try:
         subprocess.run(
-            ["scp", *_SSH_IDENTITY, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-P", str(port), jpath, f"root@{ip}:/tmp/job_{rid}.json"],
-            check=True,
+            ["scp", *_SSH_IDENTITY, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-P", str(port), jpath, f"root@{ip}:/tmp/job_{rid}.json"],
+            stdin=subprocess.DEVNULL, check=True,
+        )
+        subprocess.run(
+            ["scp", *_SSH_IDENTITY, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-P", str(port), spath, f"root@{ip}:/tmp/run_{rid}.py"],
+            stdin=subprocess.DEVNULL, check=True,
         )
     finally:
         os.unlink(jpath)
+        os.unlink(spath)
 
-    b64 = base64.b64encode(remote_runner.encode("utf-8")).decode("ascii")
-    ssh_pod(ip, port, f"xvfb-run -a /opt/cfd-studio/.venv/bin/python -c \"import base64; exec(base64.b64decode('{b64}').decode())\"")
+    proc = ssh_pod(ip, port, f"/opt/cfd-studio/.venv/bin/python -u /tmp/run_{rid}.py", check=False)
+    if proc.returncode != 0:
+        ssh_pod(ip, port, f"echo '=== FAILURE DIAGNOSTICS (rc={proc.returncode}) ==='; free -h; df -h /; dmesg 2>/dev/null | tail -n 15; tail -n 20 {case_dir}/log.* 2>/dev/null | tail -n 40", check=False)
+        raise RuntimeError(f"Remote CFD runner exited with code {proc.returncode}")
 
     # Stream compact finished results back to cfd-compute via temp tarball (avoids Windows SSH pipe hangs!)
     print(f"[{worker_label} {ip}] Packaging & transferring finished artifacts for {rid} -> cfd-compute:{case_dir}...", flush=True)
@@ -657,6 +703,7 @@ def main() -> None:
     parser.add_argument("--status", action="store_true", help="Show active truckcfd-cpu-* pods and exit")
     parser.add_argument("--terminate-truckcfd", action="store_true", help="Terminate ONLY truckcfd-cpu-* pods and exit")
     parser.add_argument("--pods", type=int, default=2, help="Number of CPU pods to run in parallel")
+    parser.add_argument("--start-index", type=int, default=1, help="Starting 1-based pod index (e.g. 2 for truckcfd-cpu-2)")
     parser.add_argument("--flavor", help="Specific RunPod CPU flavor ID (e.g. cpu5c, cpu3c)")
     parser.add_argument("--vcpus", type=int, default=32, help="vCPUs per CPU pod (default 32)")
     parser.add_argument("--max-hours", type=float, default=11.0, help="RunPod-side stopAt safety cap in hours")
@@ -686,9 +733,10 @@ def main() -> None:
                     pod_ids.append(p["id"])
                     print(f"[runpod] Reusing existing pod {p['id']} ({p['name']}, vcpu={p['vcpuCount']})", flush=True)
         for i in range(len(pod_ids), args.pods):
+            num = args.start_index + i
             pod = create_cpu_pod(
                 api_key,
-                f"{POD_NAME_PREFIX}{i+1}",
+                f"{POD_NAME_PREFIX}{num}",
                 pubkey,
                 flavor_override=args.flavor,
                 vcpus_override=args.vcpus,
@@ -697,7 +745,7 @@ def main() -> None:
             pod_ids.append(pod["id"])
 
         def worker_loop(idx: int, pid: str) -> None:
-            label = f"RunPod-CPU-{idx+1}"
+            label = f"RunPod-CPU-{args.start_index + idx}"
             ip, port, vcpus = wait_for_pod_ssh(api_key, pid)
             bootstrap_pod_worker(ip, port)
             n_cores = max(4, min(vcpus, 32))
