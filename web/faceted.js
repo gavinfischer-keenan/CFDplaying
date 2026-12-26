@@ -60,6 +60,18 @@ export function shortPartName(name = '') {
   let s = String(name).trim();
   const replacements = [
     [/^Honda OEM Hard Tri-Fold Tonneau Cover$/i, 'OEM Hard Tri-Fold Tonneau'],
+    [/^BAKFlip MX4 Flush Low-Profile Folding Tonneau Cover$/i, 'BAKFlip MX4 Flush Tonneau'],
+    [/^Softopper Folding Canvas Truck Cap \(Cab-Height\)$/i, 'Softopper Canvas Cap'],
+    [/^Thule Motion 3 XL Roof Cargo Box \(84\.7x35x17in\)$/i, 'Thule Motion 3 XL Box'],
+    [/^JSport Plateau 2\.0 Roof Rack \(60x50\.5in Cab Platform\)$/i, 'JSport Plateau 2.0 Roof Rack'],
+    [/^Thule WingBar Evo Crossbars \(Aero Teardrop\)$/i, 'Thule WingBar Evo Crossbars'],
+    [/^Yakima LockNLoad Platform Rack \(55x49in Flat Tray\)$/i, 'Yakima LockNLoad Platform'],
+    [/^Front Runner Slimline II Over-Bed Rack \(62x53in\)$/i, 'Front Runner Slimline II Bed Rack'],
+    [/^Honda OEM Die-Cast Running Boards \(5\.25in Flush\)$/i, 'OEM Die-Cast Running Boards'],
+    [/^Go Rhino RB20 Running Boards \(7\.5in Wide Raptor-Style\)$/i, 'Go Rhino RB20 Boards (7.5")'],
+    [/^N-FAB Podium Hoop Drop Steps \(4 Drop Hoops\)$/i, 'N-FAB Podium Drop Steps'],
+    [/^Tyger Rider 3\.5in Oval Nerf Bars \(Pair\)$/i, 'Tyger Rider 3.5" Oval Bars'],
+    [/^No-Lo Designs Full Underbody Skid Plate Kit \(Front\+Mid\+Tank\)$/i, 'No-Lo Underbody Skid Plates'],
     [/^Hard Fiberglass Camper Shell \(ARE \/ Leer Cab-Height\)$/i, 'Hard Fiberglass Cap (ARE/Leer)'],
     [/^WildTop Soft Truck Cap \(Closed w\/ Top Rack\)$/i, 'WildTop Soft Cap (Closed)'],
     [/^WildTop Soft Truck Cap \(Safari Mode — Sides Rolled Up\)$/i, 'WildTop Soft Cap (Safari)'],
@@ -108,16 +120,16 @@ export function shortPartName(name = '') {
 
 export function classifyPartFacet(part) {
   const n = (part?.name || '').toLowerCase();
-  if (/tonneau|camper|fiberglass|wildtop|milesrunner|flated|gaia|toolbox|bed extender/.test(n)) {
+  if (/tonneau|camper|fiberglass|wildtop|milesrunner|flated|gaia|softopper|toolbox|bed extender/.test(n)) {
     return 'covers';
   }
-  if (/trukd|vantech/.test(n)) {
+  if (/trukd|vantech|slimline|over-bed/.test(n)) {
     return 'bed_racks';
   }
-  if (/cleaver|roof rails|crossbar/.test(n)) {
+  if (/cleaver|roof rails|crossbar|plateau|wingbar|locknload/.test(n)) {
     return 'roof_racks';
   }
-  if (/rtt|grandtour|cargo box|roof basket|awning|gazelle|water tank|tent/.test(n)) {
+  if (/rtt|grandtour|motion 3|cargo box|roof basket|awning|gazelle|water tank|tent/.test(n)) {
     return 'cargo_tents';
   }
   return 'exterior_hitch';
