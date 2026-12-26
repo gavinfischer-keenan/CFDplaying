@@ -267,7 +267,7 @@ class CFDJobRunner:
 
     def _execute_run(self, run_id: str) -> None:
         run = get_run(run_id)
-        if not run or run["status"] == "cancelled":
+        if not run or run["status"] != "queued":
             return
 
         bashrc = find_openfoam_bashrc()
