@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Ridgeline Wind Tunnel Explorer — TripoFisch CFD Lab</title>
-  <link rel="stylesheet" href="./styles.css?v=2" />
+  <link rel="stylesheet" href="./styles.css?v=3" />
   <script src="./vendor/plotly-2.35.2.min.js"></script>
 </head>
 <body>
@@ -18,10 +18,11 @@
     </div>
 
     <nav class="nav-tabs" id="nav-tabs">
-      <button type="button" class="nav-btn active" data-tab="compare">1. Build Configurator &amp; Compare</button>
-      <button type="button" class="nav-btn" data-tab="results">2. 3D Wind Tunnel &amp; Slices</button>
-      <button type="button" class="nav-btn" data-tab="stability">3. Weight &amp; Balance / Tip-Over</button>
-      <button type="button" class="nav-btn" data-tab="about">4. Methodology</button>
+      <button type="button" class="nav-btn active" data-tab="compare">1. Build Configurator</button>
+      <button type="button" class="nav-btn" data-tab="winners">2. Best Mods &amp; Category Winners</button>
+      <button type="button" class="nav-btn" data-tab="results">3. 3D Wind Tunnel &amp; Slices</button>
+      <button type="button" class="nav-btn" data-tab="stability">4. Weight &amp; Balance / Tip-Over</button>
+      <button type="button" class="nav-btn" data-tab="about">5. Methodology</button>
     </nav>
 
     <div class="sys-pills">
@@ -58,8 +59,8 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 style="margin:0;">2. Multi-Compare Leaderboard &amp; Plots <span id="pin-count-badge" class="badge badge-cyan" style="margin-left:6px;">0 Pinned</span></h3>
-            <div class="hint" style="margin-top:2px;">Pin builds from the Column Selector above or load a curated comparison group</div>
+            <h3 style="margin:0;">2. Your Pinned Comparisons <span id="pin-count-badge" class="badge badge-cyan" style="margin-left:6px;">0 Pinned</span></h3>
+            <div class="hint" style="margin-top:2px;">Click <strong>+ Pin to Compare</strong> in Section 1 above to add builds here and compare them side by side (nothing is pre-loaded)</div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <label class="v3d-inline">
@@ -70,22 +71,20 @@
               <span>Ref Hwy MPG:</span>
               <input type="number" id="multi-ref-mpg" value="21.0" step="0.5" min="8" max="60" style="width:72px;" />
             </label>
-            <button type="button" class="btn-xs" id="btn-pin-top8">Top 8 Aero</button>
-            <button type="button" class="btn-xs" id="btn-pin-covers">Covers &amp; Caps</button>
-            <button type="button" class="btn-xs" id="btn-pin-racks">Racks &amp; Tents</button>
-            <button type="button" class="btn-xs" id="btn-pin-all-solo">All Solo Mods</button>
-            <button type="button" class="btn-xs" id="btn-pin-clear">Clear</button>
+            <button type="button" class="btn-xs" id="btn-pin-clear">Clear Tray</button>
           </div>
         </div>
         <div id="pin-tray" class="pin-tray"></div>
         <div id="multi-table-wrap"></div>
-        <div class="grid-2" style="margin-top:12px;">
-          <div id="multi-drag-chart" class="plot-box-md"></div>
-          <div id="multi-pareto-chart" class="plot-box-md"></div>
-        </div>
-        <div class="grid-2" style="margin-top:12px;">
-          <div id="multi-parts-chart" class="plot-box-md"></div>
-          <div id="multi-acoustics-chart" class="plot-box-md"></div>
+        <div id="multi-charts-wrap" class="hidden">
+          <div class="grid-2" style="margin-top:12px;">
+            <div id="multi-drag-chart" class="plot-box-md"></div>
+            <div id="multi-pareto-chart" class="plot-box-md"></div>
+          </div>
+          <div class="grid-2" style="margin-top:12px;">
+            <div id="multi-parts-chart" class="plot-box-md"></div>
+            <div id="multi-acoustics-chart" class="plot-box-md"></div>
+          </div>
         </div>
       </div>
 
@@ -127,7 +126,37 @@
       </div>
     </section>
 
-    <!-- TAB 2: 3D WIND TUNNEL & RUN RESULTS -->
+    <!-- TAB 2: BEST MODS ON A BASE MODEL & CATEGORY WINNERS -->
+    <section class="tab-panel" id="tab-winners">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 style="margin:0;">1. Best &amp; Worst Single Mods Done to a Stock Ridgeline (70 mph)</h3>
+            <div class="hint" style="margin-top:2px;">Every individual accessory or lift/tire change tested one-at-a-time on the exact same stock truck (Quick Aero 70 mph apples-to-apples screening)</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <label class="v3d-inline">
+              <span>Stock Hwy MPG Ref:</span>
+              <input type="number" id="winners-ref-mpg" value="21.0" step="0.5" min="8" max="60" style="width:72px;" />
+            </label>
+          </div>
+        </div>
+        <div class="kpi-grid" id="winners-hero-kpis" style="margin-bottom:12px;"></div>
+        <div id="winners-solo-chart" class="plot-box-md" style="height:560px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 style="margin:0;">2. Best of Each Category (One-Off Comparison by Type)</h3>
+            <div class="hint" style="margin-top:2px;">Side-by-side drag &amp; highway MPG comparison within each accessory category, ranked from lowest drag to highest</div>
+          </div>
+        </div>
+        <div id="winners-categories-grid" class="winners-grid"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: 3D WIND TUNNEL & RUN RESULTS -->
     <section class="tab-panel" id="tab-results">
       <div class="results-toolbar card">
         <div class="card-header" style="margin-bottom:8px;">
@@ -175,15 +204,6 @@
         <div class="card">
           <h3>Highway Speed Curve — Aero HP &amp; Drag Force (45–85 mph)</h3>
           <div id="res-speed-chart" class="plot-box-md"></div>
-        </div>
-
-        <!-- Solution Hunter Hotspots -->
-        <div class="card" id="solution-hunter-card">
-          <div class="card-header">
-            <h3>Solution Hunter — Automated Drag &amp; Noise Hotspots</h3>
-            <button type="button" class="btn-xs" id="btn-hunter-3d">Open Drag Density &amp; Wake in 3D ⟳</button>
-          </div>
-          <div id="hunter-grid" class="hunter-grid"></div>
         </div>
 
         <!-- Aeroacoustics Lab -->
@@ -405,7 +425,6 @@
           <label class="v3d-inline"><input type="checkbox" id="v3d-chk-truck" checked /> Truck</label>
           <label class="v3d-inline"><input type="checkbox" id="v3d-chk-truck-solid" /> Solid</label>
           <label class="v3d-inline"><input type="checkbox" id="v3d-chk-wake" /> Wake Balloon</label>
-          <label class="v3d-inline"><input type="checkbox" id="v3d-chk-hotspots" checked /> Hotspots</label>
           <label class="v3d-inline"><input type="checkbox" id="v3d-chk-wire" /> Wire</label>
           <label class="v3d-inline" title="Slice Transparency">
             <span>Slice α:</span>
@@ -473,6 +492,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=2"></script>
+  <script type="module" src="./app.js?v=3"></script>
 </body>
 </html>

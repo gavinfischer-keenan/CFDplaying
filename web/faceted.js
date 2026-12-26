@@ -137,6 +137,10 @@ export function getRunModPartIds(run, partsById) {
   return mods.sort();
 }
 
+export function getRunPartNames(run, partsById) {
+  return getRunModPartIds(run, partsById).map(id => shortPartName(partsById.get(id)?.name || id));
+}
+
 export function canonicalBuildTitle(run, partsById) {
   const modIds = getRunModPartIds(run, partsById);
   const stKey = stanceKeyFromConfig(run?.config);
@@ -145,17 +149,13 @@ export function canonicalBuildTitle(run, partsById) {
   if (modIds.length === 0) {
     return stShort ? `Base Truck + ${stShort}` : 'Base Truck (Stock)';
   }
-  // Recognize Gavin's full 10-mod overland rig cleanly
-  if (modIds.length >= 8) {
-    const names = modIds.map(id => shortPartName(partsById.get(id)?.name || id));
-    const hasCleaver = names.some(n => /cleaver/i.test(n));
-    const hasGrandtour = names.some(n => /grandtour/i.test(n));
-    if (hasCleaver && hasGrandtour) {
-      return `TrueAsBuilt Overland Rig (${modIds.length} Mods)${stShort ? ` + ${stShort}` : ''}`;
-    }
-    return `Full Overland Build (${modIds.length} Mods)${stShort ? ` + ${stShort}` : ''}`;
-  }
   const names = modIds.map(id => shortPartName(partsById.get(id)?.name || id));
+  if (names.length > 4) {
+    // Clean, transparent summary of actual mounted parts (no insider nicknames)
+    const head = names.slice(0, 3).join(' + ');
+    const rest = names.length - 3;
+    return `${stShort ? `${stShort} + ` : ''}${head} + ${rest} more (${names.length} mods)`;
+  }
   if (stShort) names.unshift(stShort);
   return names.join(' + ');
 }

@@ -1,16 +1,18 @@
 import * as THREE from './vendor/three.module.min.js';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import {
+  FACET_GROUPS,
   buildFacetIndex,
   canonicalBuildTitle,
   canonicalRunLabel,
   evaluateFacetState,
+  getRunPartNames,
   normalizeStanceObj,
   presetInfo,
   shortPartName,
   stanceKeyFromConfig,
   stanceLabelFromKey,
-} from './faceted.js';
+} from './faceted.js?v=3';
 import { analyzeWeightBalanceClient } from './stability_client.js';
 
 const el = (id) => document.getElementById(id);
@@ -92,26 +94,11 @@ function switchTab(tabName) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${tabName}`));
   if (tabName === 'stability') refreshStabilityUI();
+  if (tabName === 'winners') renderWinnersTab();
   setTimeout(() => window.dispatchEvent(new Event('resize')), 40);
 }
 
 // ---------- Faceted Column-Box Configurator & Pin-to-Compare ----------
-function initDefaultPins() {
-  const idx = buildFacetIndex(state.runs, state.parts);
-  const quick = idx.records.filter(r => r.preset === 'quick_aero' && r.run.metrics?.drag_n != null);
-  const picks = [];
-  const stockBase = quick.find(r => r.modIds.length === 0 && r.stanceKey === 'stock');
-  if (stockBase) picks.push(stockBase.id);
-  const sorted = [...quick].sort((a, b) => a.run.metrics.drag_n - b.run.metrics.drag_n);
-  for (const r of sorted.slice(0, 6)) {
-    if (!picks.includes(r.id)) picks.push(r.id);
-  }
-  const tab = quick.find(r => r.modIds.length >= 8);
-  if (tab && !picks.includes(tab.id)) picks.push(tab.id);
-  if (!picks.length) picks.push(...state.runs.slice(0, 6).map(r => r.id));
-  state.pinnedRunIds = picks;
-}
-
 function togglePinRun(runId) {
   if (!runId) return;
   const i = state.pinnedRunIds.indexOf(runId);
@@ -192,6 +179,11 @@ function renderFacetConfigurator() {
         }).join('') + `</div>`
       : '';
 
+    const mountedNames = getRunPartNames(activeRec.run, state.partsById);
+    const partsChipsHtml = mountedNames.length >= 2
+      ? `<div class="facet-parts-chips">${mountedNames.map(n => `<span class="facet-part-chip">${n}</span>`).join('')}</div>`
+      : '';
+
     matchBanner.innerHTML = `
       <div class="facet-match-banner">
         <div>
@@ -205,6 +197,7 @@ function renderFacetConfigurator() {
             <span>Est. Hwy <strong>${estMpg.toFixed(2)} MPG</strong></span>
             <span>Power <strong>${m.aero_power_hp?.toFixed(1) ?? '—'} HP</strong></span>
           </div>
+          ${partsChipsHtml}
           ${tierBtns}
         </div>
         <div class="facet-match-actions">
@@ -307,7 +300,7 @@ function renderPinTrayAndCompare() {
 
   const refId = el('multi-ref-run')?.value;
   if (!state.pinnedRunIds.length) {
-    tray.innerHTML = '<span class="hint">No builds pinned yet — click <strong>+ Pin to Compare</strong> in the Column Selector above or pick a preset group.</span>';
+    tray.innerHTML = '<span class="hint">Nothing pinned yet — select a build in Section 1 above and click <strong>+ Pin to Compare</strong> to start comparing builds here. (For ranked single-mod winners, check <strong>Tab 2: Best Mods &amp; Category Winners</strong>.)</span>';
   } else {
     tray.innerHTML = state.pinnedRunIds.map(id => {
       const r = state.runsById.get(id);
@@ -327,13 +320,13 @@ function renderPinTrayAndCompare() {
 
   const runs = state.pinnedRunIds.map(id => state.runsById.get(id)).filter(r => r && r.metrics?.cd != null);
   const tableWrap = el('multi-table-wrap');
+  const chartsWrap = el('multi-charts-wrap');
   if (!runs.length) {
-    tableWrap.innerHTML = '<div class="empty-state">Pin one or more builds above to compare drag, MPG, wind noise, and component breakdown.</div>';
-    for (const id of ['multi-drag-chart', 'multi-pareto-chart', 'multi-parts-chart', 'multi-acoustics-chart']) {
-      if (el(id)) el(id).innerHTML = '';
-    }
+    tableWrap.innerHTML = '';
+    if (chartsWrap) chartsWrap.classList.add('hidden');
     return;
   }
+  if (chartsWrap) chartsWrap.classList.remove('hidden');
 
   const refRun = state.runsById.get(refId) || runs[0];
   const refM = refRun.metrics || {};
@@ -474,8 +467,150 @@ function renderPinTrayAndCompare() {
       legend: { orientation: 'h', y: -0.28 },
     }, { displayModeBar: false, responsive: true });
   } else {
-    el('multi-acoustics-chart').innerHTML = '<div class="empty-state">Pin 1+ ULTIMATE runs (Base Truck or TrueAsBuilt) to inspect transient aeroacoustic FFT spectra here.</div>';
+    el('multi-acoustics-chart').innerHTML = '<div class="empty-state">Pin 1+ ULTIMATE runs to overlay transient aeroacoustic FFT spectra here.</div>';
   }
+}
+
+// ---------- Tab 2: Best Mods on Base Model & Category Winners ----------
+function renderWinnersTab() {
+  const kpiHost = el('winners-hero-kpis');
+  const chartHost = el('winners-solo-chart');
+  const catGrid = el('winners-categories-grid');
+  if (!kpiHost || !chartHost || !catGrid || !state.runs.length) return;
+
+  const idx = buildFacetIndex(state.runs, state.parts);
+  const refMpg = parseFloat(el('winners-ref-mpg')?.value || '21.0');
+  const refGal100 = 100.0 / refMpg;
+
+  // Strictly apples-to-apples Quick Aero 70 mph solo runs vs Stock Base Truck
+  const quickRecords = idx.records.filter(r => r.preset === 'quick_aero' && r.run.metrics?.drag_n != null);
+  const stockRec = quickRecords.find(r => r.modIds.length === 0 && r.stanceKey === 'stock') || quickRecords[0];
+  if (!stockRec) return;
+
+  const baseDrag = stockRec.run.metrics.drag_n;
+  const baseGal = stockRec.run.metrics.aero_gal_per_100mi || 0;
+
+  const calcDelta = (rec) => {
+    const m = rec.run.metrics;
+    const dDrag = m.drag_n - baseDrag;
+    const dPct = baseDrag ? (100.0 * dDrag / baseDrag) : 0;
+    const estMpg = 100.0 / Math.max(0.5, refGal100 + ((m.aero_gal_per_100mi || 0) - baseGal));
+    const dMpg = estMpg - refMpg;
+    return { rec, m, dDrag, dPct, estMpg, dMpg };
+  };
+
+  // All 1-mod solo runs (plus stock + lift/tire stance runs)
+  const soloEntries = quickRecords
+    .filter(r => (r.modIds.length === 1 && r.stanceKey === 'stock') || r.modIds.length === 0)
+    .map(calcDelta)
+    .sort((a, b) => a.m.drag_n - b.m.drag_n);
+
+  const nonStockSolo = soloEntries.filter(x => x.rec.id !== stockRec.id);
+  const bestMod = nonStockSolo[0];
+  const worstMod = nonStockSolo[nonStockSolo.length - 1];
+  const beatStockCount = nonStockSolo.filter(x => x.dDrag < 0).length;
+  const fmtS = (v, d = 1) => `${v > 0 ? '+' : ''}${v.toFixed(d)}`;
+
+  kpiHost.innerHTML = [
+    ['Best Single Mod (Lowest Drag)', bestMod ? bestMod.rec.title : '—', bestMod ? `${fmtS(bestMod.dDrag, 1)} N (${fmtS(bestMod.dPct, 1)}%) · ${bestMod.estMpg.toFixed(2)} MPG` : '', 'kpi-good'],
+    ['Stock Base Ridgeline (70 mph)', `${baseDrag.toFixed(1)} N`, `Cd ${stockRec.run.metrics.cd.toFixed(4)} · Ref ${refMpg.toFixed(1)} MPG`, ''],
+    ['Mods That Beat Stock Drag', `${beatStockCount} of ${nonStockSolo.length}`, 'Single mods that actually cut highway drag', 'kpi-good'],
+    ['Biggest Single-Mod Drag Hit', worstMod ? worstMod.rec.title : '—', worstMod ? `${fmtS(worstMod.dDrag, 1)} N (${fmtS(worstMod.dPct, 1)}%) · ${worstMod.estMpg.toFixed(2)} MPG` : '', 'kpi-bad'],
+  ].map(([l, v, sub, cls]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val ${cls}" style="font-size:17px;">${v}</div><div class="kpi-sub">${sub}</div></div>`).join('');
+
+  // Full ranked horizontal bar chart of every single mod done to a base model
+  const chartHeight = Math.max(460, soloEntries.length * 22 + 90);
+  chartHost.style.height = `${chartHeight}px`;
+  Plotly.react('winners-solo-chart', [{
+    type: 'bar',
+    orientation: 'h',
+    y: soloEntries.map(x => x.rec.title).reverse(),
+    x: soloEntries.map(x => x.dDrag).reverse(),
+    text: soloEntries.map(x => x.rec.id === stockRec.id ? `STOCK (${x.m.drag_n.toFixed(0)} N)` : `${fmtS(x.dDrag, 1)} N (${fmtS(x.dPct, 1)}%) · ${x.estMpg.toFixed(1)} MPG`).reverse(),
+    textposition: 'outside',
+    marker: {
+      color: soloEntries.map(x => x.rec.id === stockRec.id ? '#38bdf8' : (x.dDrag <= 0 ? '#22c55e' : (x.dPct < 6 ? '#f59e0b' : '#f43f5e'))).reverse(),
+    },
+  }], {
+    title: { text: 'Drag Change vs. Stock Ridgeline — All Single-Mod & Stance Tests (Left / Green = Better Aero)', font: { size: 12.5, color: '#e2e8f0' } },
+    paper_bgcolor: '#131926', plot_bgcolor: '#0d1117',
+    font: { color: '#cbd5e1', size: 11 },
+    margin: { l: 255, r: 135, t: 38, b: 42 },
+    xaxis: { title: 'Δ Drag Force vs. Stock [N] (Negative = Less Drag Than Stock)', gridcolor: '#1e293b', zeroline: true, zerolinecolor: '#38bdf8', zerolinewidth: 2 },
+  }, { displayModeBar: false, responsive: true });
+
+  // Category Winners (One-Off Comparison by Type)
+  const catOrder = ['covers', 'bed_racks', 'cargo_tents', 'roof_racks', 'stance', 'exterior_hitch'];
+  const cardsHtml = [];
+  for (const catId of catOrder) {
+    const grp = FACET_GROUPS.find(g => g.id === catId);
+    if (!grp) continue;
+    let items = [];
+    if (catId === 'stance') {
+      items = quickRecords.filter(r => r.modIds.length === 0).map(calcDelta);
+    } else if (catId === 'cargo_tents') {
+      // Include solo roof cargo (OEM Roof Basket) + 2-part rack+RTT combos so every tent/box is represented!
+      const bucketIds = new Set(idx.groupBuckets.get('cargo_tents').map(o => o.id));
+      items = quickRecords
+        .filter(r => r.stanceKey === 'stock' && r.modIds.length <= 2 && r.modIds.some(id => bucketIds.has(id)))
+        .map(calcDelta);
+    } else {
+      const bucketIds = new Set(idx.groupBuckets.get(catId).map(o => o.id));
+      items = quickRecords
+        .filter(r => r.stanceKey === 'stock' && r.modIds.length === 1 && bucketIds.has(r.modIds[0]))
+        .map(calcDelta);
+    }
+    if (!items.length) continue;
+    items.sort((a, b) => a.m.drag_n - b.m.drag_n);
+    const winner = items[0];
+    const catRunIds = [stockRec.id, ...items.map(x => x.rec.id)].filter((v, i, a) => a.indexOf(v) === i);
+
+    cardsHtml.push(`
+      <div class="winner-card">
+        <div class="winner-card-head">
+          <h4>${grp.icon} ${grp.label}</h4>
+          <button type="button" class="btn-xs btn-cat-send" data-cat-runs="${catRunIds.join(',')}">Compare Category in Tab 1 →</button>
+        </div>
+        <div class="winner-callout">
+          <div>
+            <div class="winner-callout-name">🏆 Lowest Drag: ${winner.rec.title}</div>
+            <div class="winner-callout-meta">${winner.m.drag_n.toFixed(1)} N (${fmtS(winner.dDrag, 1)} N / ${fmtS(winner.dPct, 1)}% vs stock) · Est. ${winner.estMpg.toFixed(2)} MPG</div>
+          </div>
+          <button type="button" class="btn-xs btn-win-3d" data-rid="${winner.rec.id}">3D →</button>
+        </div>
+        <table class="winner-table">
+          <thead><tr><th>Tested Option</th><th>Drag [N]</th><th>Δ vs Stock</th><th>Est. MPG</th><th></th></tr></thead>
+          <tbody>
+            ${items.map((x, i) => `
+              <tr class="${i === 0 ? 'is-best' : ''}">
+                <td>${i === 0 ? '🏆 ' : ''}${x.rec.title}</td>
+                <td><strong>${x.m.drag_n.toFixed(1)}</strong></td>
+                <td class="${x.dDrag <= 0 ? 'kpi-good' : 'kpi-bad'}">${fmtS(x.dDrag, 1)} N (${fmtS(x.dPct, 1)}%)</td>
+                <td class="${x.dMpg >= 0 ? 'kpi-good' : 'kpi-bad'}">${x.estMpg.toFixed(2)}</td>
+                <td><button type="button" class="btn-xs btn-win-3d" data-rid="${x.rec.id}">3D</button></td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `);
+  }
+  catGrid.innerHTML = cardsHtml.join('');
+
+  catGrid.querySelectorAll('.btn-win-3d').forEach(btn => {
+    btn.addEventListener('click', () => {
+      selectResultRun(btn.dataset.rid);
+      switchTab('results');
+    });
+  });
+  catGrid.querySelectorAll('.btn-cat-send').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.pinnedRunIds = btn.dataset.catRuns.split(',').filter(Boolean);
+      renderFacetConfigurator();
+      renderPinTrayAndCompare();
+      switchTab('compare');
+    });
+  });
 }
 
 // ---------- Pairwise A vs B Compare ----------
@@ -647,7 +782,7 @@ function selectResultRun(runId) {
         <div class="hero3d-meta">
           <div>
             <strong>Interactive 3D Truck, Flow Slices, Wake Balloon &amp; 13 Smoke-Wand Streamer Rakes</strong>
-            <div class="hint">Orbit, zoom, toggle Surface Cp / Drag Density / Velocity / Noise, 13 streamer sheets, wake loss iso-surface &amp; Solution Hunter hotspot pins — 100% live in WebGL.</div>
+            <div class="hint">Orbit, zoom, toggle Surface Cp / Drag Density / Velocity / Noise, 13 streamer sheets &amp; wake loss iso-surface — 100% live in WebGL.</div>
           </div>
           <button type="button" class="btn-primary lg" id="btn-open-3d-main">Open 3D Wind Tunnel ⟳</button>
         </div>
@@ -712,9 +847,6 @@ function selectResultRun(runId) {
     yaxis2: { title: 'Aero Power [HP]', overlaying: 'y', side: 'right', gridcolor: 'rgba(0,0,0,0)' },
     legend: { orientation: 'h', y: 1.14 },
   }, { displayModeBar: false, responsive: true });
-
-  // Solution Hunter Hotspots
-  renderSolutionHunter(run, title);
 
   // Aeroacoustics Lab
   renderAcoustics(run);
@@ -810,7 +942,7 @@ function renderAcoustics(run) {
 
   if (!ac.available || !ac.probes?.length) {
     badge.textContent = ac.broadband_roof_peak_db != null ? `Broadband Est: ${ac.broadband_roof_peak_db} dB` : 'Steady RANS';
-    whistles.innerHTML = '<div class="hint">Steady RANS screening run — switch to an <strong>ULTIMATE</strong> run (Base Truck or TrueAsBuilt) to inspect transient IDDES microphone spectra, whistle detection, and playable .wav audio.</div>';
+    whistles.innerHTML = '<div class="hint">Steady RANS screening run — switch to an <strong>ULTIMATE</strong> run to inspect transient IDDES microphone spectra, whistle detection, and playable .wav audio.</div>';
     plots.classList.add('hidden');
     audioGrid.innerHTML = '';
     return;
@@ -819,7 +951,12 @@ function renderAcoustics(run) {
   badge.textContent = `Peak ${ac.max_oaspl_dba} dBA · ${ac.probes.length} Virtual Mics`;
   const wList = ac.whistles || (ac.top_whistle ? [ac.top_whistle] : []);
   whistles.innerHTML = wList.length
-    ? wList.slice(0, 4).map(w => `<span class="badge badge-warn">Whistle Tone: ${w.frequency_hz} Hz · ${w.spl_dba} dBA (${w.probe})</span>`).join('')
+    ? wList.slice(0, 4).map(w => {
+        const dbVal = w.peak_dba ?? w.spl_dba ?? w.oaspl_dba;
+        const promVal = w.prominence_db != null ? ` (+${Number(w.prominence_db).toFixed(1)} dB prominence)` : '';
+        const dbTxt = dbVal != null ? ` · ${Number(dbVal).toFixed(1)} dBA` : '';
+        return `<span class="badge badge-warn">Whistle Tone: ${w.frequency_hz} Hz${dbTxt}${promVal} (${w.probe})</span>`;
+      }).join('')
     : '<span class="badge badge-ok">No strong tonal whistles detected</span>';
 
   plots.classList.remove('hidden');
@@ -1111,7 +1248,6 @@ async function refreshV3DScene() {
     const ySlice = el('v3d-y-slice').value;
     const zSlice = el('v3d-z-slice').value;
     const showWake = el('v3d-chk-wake').checked;
-    const showHotspots = el('v3d-chk-hotspots').checked;
     const wireframe = el('v3d-chk-wire').checked;
     const sliceAlpha = parseFloat(el('v3d-opacity').value || '0.90');
     const contrast = parseFloat(el('v3d-contrast').value || '2.2');
@@ -1193,19 +1329,6 @@ async function refreshV3DScene() {
       }
     }
 
-    // Solution Hunter 3D Hotspot Pins
-    const run = state.runsById.get(v3d.runId);
-    if (showHotspots && run?.solution_hunter?.hotspots) {
-      for (const h of run.solution_hunter.hotspots) {
-        const pin = new THREE.Mesh(
-          new THREE.SphereGeometry(0.085, 16, 16),
-          new THREE.MeshBasicMaterial({ color: h.kind === 'noise' ? 0xf43f5e : 0xf59e0b })
-        );
-        pin.position.set(h.pos[0], h.pos[1], h.pos[2]);
-        v3d.hotspotGroup.add(pin);
-      }
-    }
-
     if (legendMeta) {
       el('v3d-colorbar').classList.remove('hidden');
       el('v3d-cb-title').textContent = `${legendMeta.label} [${legendMeta.unit}]`;
@@ -1232,7 +1355,6 @@ async function open3DViewer(runId, title, opts = {}) {
 
   if (opts.field) el('v3d-field').value = opts.field;
   if (opts.showWake !== undefined) el('v3d-chk-wake').checked = opts.showWake;
-  if (opts.showHotspots !== undefined) el('v3d-chk-hotspots').checked = opts.showHotspots;
 
   initV3D();
   const wrap = el('v3d-canvas-wrap');
@@ -1403,19 +1525,22 @@ function populateDropdowns() {
     }
   }
 
-  // Pick Base Truck (Quick Aero) as default Reference Baseline for apples-to-apples screening!
+  // Pick Base Truck (Quick Aero) as Reference Baseline, and Base Truck (ULTIMATE) as default 3D / W&B run!
   const stockQuick = state.runs.find(r => {
     const mods = (r.part_ids || []).filter(id => state.partsById.get(id)?.role !== 'base' && id !== '2dba0a5255');
     return mods.length === 0 && stanceKeyFromConfig(r.config) === 'stock' && r.preset === 'quick_aero';
   }) || state.runs[0];
-  const ultBase = state.runs.find(r => r.preset === 'ultimate' && (r.part_ids || []).length <= 1) || stockQuick;
-  const ultRig = state.runs.find(r => r.preset === 'ultimate' && (r.part_ids || []).length >= 8) || state.runs[Math.min(1, state.runs.length - 1)];
+  const ultBase = state.runs.find(r => {
+    const mods = (r.part_ids || []).filter(id => state.partsById.get(id)?.role !== 'base' && id !== '2dba0a5255');
+    return mods.length === 0 && stanceKeyFromConfig(r.config) === 'stock' && r.preset === 'ultimate';
+  }) || stockQuick;
+  const tonneauRun = state.runs.find(r => /tonneau/i.test(canonicalBuildTitle(r, state.partsById)) && r.preset === 'quick_aero') || state.runs[Math.min(1, state.runs.length - 1)];
 
   if (refSel && stockQuick) refSel.value = stockQuick.id;
-  if (cmpBase && ultBase) cmpBase.value = ultBase.id;
-  if (cmpMod && ultRig) cmpMod.value = ultRig.id;
-  if (resSel && ultRig) resSel.value = ultRig.id;
-  if (wbSel && ultRig) wbSel.value = ultRig.id;
+  if (cmpBase && stockQuick) cmpBase.value = stockQuick.id;
+  if (cmpMod && tonneauRun) cmpMod.value = tonneauRun.id;
+  if (resSel && ultBase) resSel.value = ultBase.id;
+  if (wbSel && ultBase) wbSel.value = ultBase.id;
 }
 
 function bindEvents() {
@@ -1438,40 +1563,12 @@ function bindEvents() {
     renderFacetConfigurator();
   });
 
-  // Quick Pin Presets
-  const applyPinPreset = (filterFn) => {
-    const idx = buildFacetIndex(state.runs, state.parts);
-    const refId = el('multi-ref-run')?.value;
-    const next = refId ? [refId] : [];
-    for (const rec of filterFn(idx)) {
-      if (!next.includes(rec.id)) next.push(rec.id);
-    }
-    state.pinnedRunIds = next;
-    renderFacetConfigurator();
-    renderPinTrayAndCompare();
-  };
-  el('btn-pin-top8')?.addEventListener('click', () => applyPinPreset(idx =>
-    idx.records.filter(r => r.preset === 'quick_aero' && r.run.metrics?.drag_n != null)
-      .sort((a, b) => a.run.metrics.drag_n - b.run.metrics.drag_n).slice(0, 8)
-  ));
-  el('btn-pin-covers')?.addEventListener('click', () => applyPinPreset(idx =>
-    idx.records.filter(r => r.preset === 'quick_aero' && r.modIds.length === 1 && idx.groupBuckets.get('covers').some(o => o.id === r.modIds[0]))
-  ));
-  el('btn-pin-racks')?.addEventListener('click', () => applyPinPreset(idx =>
-    idx.records.filter(r => r.preset === 'quick_aero' && r.modIds.length <= 2 && r.modIds.some(id =>
-      idx.groupBuckets.get('bed_racks').some(o => o.id === id) ||
-      idx.groupBuckets.get('roof_racks').some(o => o.id === id) ||
-      idx.groupBuckets.get('cargo_tents').some(o => o.id === id)
-    ))
-  ));
-  el('btn-pin-all-solo')?.addEventListener('click', () => applyPinPreset(idx =>
-    idx.records.filter(r => r.preset === 'quick_aero' && r.modIds.length <= 1)
-  ));
   el('btn-pin-clear')?.addEventListener('click', () => {
     state.pinnedRunIds = [];
     renderFacetConfigurator();
     renderPinTrayAndCompare();
   });
+  el('winners-ref-mpg')?.addEventListener('change', renderWinnersTab);
 
   el('multi-ref-run')?.addEventListener('change', () => {
     renderFacetConfigurator();
@@ -1533,7 +1630,7 @@ function bindEvents() {
   // 3D Viewer Modal
   el('v3d-close')?.addEventListener('click', close3DViewer);
   el('viewer3d-modal')?.addEventListener('click', (e) => { if (e.target === el('viewer3d-modal')) close3DViewer(); });
-  for (const id of ['v3d-field', 'v3d-y-slice', 'v3d-z-slice', 'v3d-chk-truck', 'v3d-chk-truck-solid', 'v3d-chk-wake', 'v3d-chk-hotspots', 'v3d-chk-wire', 'v3d-opacity', 'v3d-contrast']) {
+  for (const id of ['v3d-field', 'v3d-y-slice', 'v3d-z-slice', 'v3d-chk-truck', 'v3d-chk-truck-solid', 'v3d-chk-wake', 'v3d-chk-wire', 'v3d-opacity', 'v3d-contrast']) {
     el(id)?.addEventListener('change', refreshV3DScene);
   }
   el('v3d-contrast')?.addEventListener('input', refreshV3DScene);
@@ -1569,9 +1666,9 @@ async function boot() {
 
     el('pill-dataset').textContent = `${state.runs.length} Wind-Tunnel Runs · ${state.parts.length - 1} Mods`;
     populateDropdowns();
-    initDefaultPins();
     renderFacetConfigurator();
     renderPinTrayAndCompare();
+    renderWinnersTab();
     if (el('res-run-select')?.value) selectResultRun(el('res-run-select').value);
     runPairwiseCompare();
   } catch (err) {
