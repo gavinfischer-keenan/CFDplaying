@@ -12,7 +12,7 @@ import {
   shortPartName,
   stanceKeyFromConfig,
   stanceLabelFromKey,
-} from './faceted.js?v=3';
+} from './faceted.js?v=9';
 import { analyzeWeightBalanceClient } from './stability_client.js';
 
 const el = (id) => document.getElementById(id);
@@ -233,12 +233,29 @@ function renderFacetConfigurator() {
     state.wbRunId = activeRec.id;
 
     const tierBtns = evalState.exactRuns.length > 1
-      ? `<div class="facet-tier-pills" style="margin-top:4px;"><span class="hint" style="margin-right:4px;align-self:center;">Mesh Tier:</span>` +
+      ? `<div class="facet-tier-pills" style="margin-top:4px;"><span class="hint" style="margin-right:4px;align-self:center;">Run / Wind:</span>` +
         evalState.exactRuns.map(er => {
           const pi = presetInfo(er.preset);
-          return `<button type="button" class="facet-tier-btn${er.id === activeRec.id ? ' active' : ''}" data-pick-exact="${er.id}">${pi.short} (${er.run.metrics?.drag_n?.toFixed(0) ?? '—'} N)</button>`;
+          const spdTag = er.speedMph !== 70 ? ` · ${er.speedMph} mph` : '';
+          const yw = Math.abs(er.yawDeg) >= 0.5 ? ` · Yaw ${er.yawDeg > 0 ? '+' : ''}${er.yawDeg}°` : '';
+          return `<button type="button" class="facet-tier-btn${er.id === activeRec.id ? ' active' : ''}" data-pick-exact="${er.id}">${pi.short}${spdTag}${yw} (${er.run.metrics?.drag_n?.toFixed(0) ?? '—'} N)</button>`;
         }).join('') + `</div>`
       : '';
+
+    const activeYaw = parseFloat(activeRec.run.config?.yaw_deg || 0) || 0;
+    const isYawed = Math.abs(activeYaw) >= 0.5;
+    const sideForceLbf = m.side_force_n != null ? Math.abs(m.side_force_n * 0.224809) : null;
+    // Compute SAE J1252-style wind-averaged MPG if both 0° calm and ~10° crosswind exist for this build!
+    const calmMatch = evalState.exactRuns.find(er => Math.abs(er.yawDeg) < 0.5 && er.preset === activeRec.preset) || evalState.exactRuns.find(er => Math.abs(er.yawDeg) < 0.5);
+    const yaw10Match = evalState.exactRuns.find(er => Math.abs(Math.abs(er.yawDeg) - 10) <= 2.5);
+    let windAvgSub = isStockBuild ? 'Reference baseline' : `${sgn(dMpg, 2)} MPG vs stock`;
+    if (calmMatch && yaw10Match && !isYawed) {
+      const g0 = calmMatch.run.metrics?.aero_gal_per_100mi || 0;
+      const g10 = yaw10Match.run.metrics?.aero_gal_per_100mi || 0;
+      const gAvg = 0.55 * g0 + 0.45 * g10;
+      const waMpg = 100.0 / Math.max(0.5, refGal100 + (gAvg - baseGal));
+      windAvgSub = `${isStockBuild ? 'Calm' : sgn(dMpg, 2)} · Wind-Avg ${waMpg.toFixed(2)} MPG`;
+    }
 
     const mountedNames = getRunPartNames(activeRec.run, state.partsById);
     const partsChipsHtml = mountedNames.length >= 2
@@ -260,6 +277,7 @@ function renderFacetConfigurator() {
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span class="hint" style="text-transform:uppercase;font-weight:800;letter-spacing:0.5px;">Selected Build</span>
               <span class="tier-badge ${presetInfo(activeRec.preset).cls}">${activeRec.presetShort}</span>
+              ${isYawed ? `<span class="badge badge-warn">Crosswind ${activeYaw > 0 ? '+' : ''}${activeYaw.toFixed(0)}°</span>` : ''}
               ${activeRec.run.metrics?.cell_count ? `<span class="hint">${(activeRec.run.metrics.cell_count / 1e6).toFixed(1)}M cells · ${activeRec.run.config?.speed_mph ?? 70} mph</span>` : ''}
             </div>
             <div class="facet-match-title" style="font-size:18px;margin-top:3px;">${activeRec.title}</div>
@@ -276,12 +294,12 @@ function renderFacetConfigurator() {
             <div class="config-mini-kpi">
               <div class="lbl">Est. Highway MPG</div>
               <div class="val ${mpgCls}">${estMpg.toFixed(2)} MPG</div>
-              <div class="sub">${isStockBuild ? 'Reference baseline' : `${sgn(dMpg, 2)} MPG vs stock`}</div>
+              <div class="sub">${windAvgSub}</div>
             </div>
             <div class="config-mini-kpi">
-              <div class="lbl">Drag Coeff (Cd)</div>
-              <div class="val">${m.cd?.toFixed(4) ?? '—'}</div>
-              <div class="sub">CdA ${m.cda_m2?.toFixed(3) ?? '—'} m²</div>
+              <div class="lbl">${isYawed ? 'Crosswind Side Force' : 'Drag Coeff (Cd)'}</div>
+              <div class="val">${isYawed && sideForceLbf != null ? `${sideForceLbf.toFixed(0)} lbf` : (m.cd?.toFixed(4) ?? '—')}</div>
+              <div class="sub">${isYawed ? `Cs ${Math.abs(m.cs || 0).toFixed(3)} · Cd ${m.cd?.toFixed(3)}` : `CdA ${m.cda_m2?.toFixed(3) ?? '—'} m²`}</div>
             </div>
             <div class="config-mini-kpi">
               <div class="lbl">Aero Power</div>
@@ -641,8 +659,8 @@ function renderWinnersTab() {
   const refMpg = parseFloat(el('winners-ref-mpg')?.value || '21.0');
   const refGal100 = 100.0 / refMpg;
 
-  // Map each simulation preset tier to its own matching Stock Base Truck run so ΔDrag & ΔMPG are always apples-to-apples!
-  const validRecords = idx.records.filter(r => r.run.metrics?.drag_n != null);
+  // Map each simulation preset tier to its own matching Stock Base Truck (70 mph, 0° calm) so ΔDrag & ΔMPG are always apples-to-apples!
+  const validRecords = idx.records.filter(r => r.run.metrics?.drag_n != null && Math.abs(r.yawDeg) < 0.5 && r.speedMph === 70);
   const stockByPreset = new Map();
   for (const r of validRecords) {
     if (r.modIds.length === 0 && r.stanceKey === 'stock') {
@@ -1574,13 +1592,23 @@ function refreshStabilityUI() {
     corner_g: parseFloat(el('wb-corner-g')?.value || '0.35'),
   };
 
+  // If a crosswind run (>= 4° yaw) exists for this exact build, pull its measured CFD Cs to calibrate Tab 4 Rollover Physics!
+  const idxWb = buildFacetIndex(state.runs, state.parts);
+  const thisRec = idxWb.records.find(r => r.id === run.id);
+  const cfdYawRec = thisRec
+    ? idxWb.records.find(r => r.buildKey === thisRec.buildKey && Math.abs(r.yawDeg) >= 4.0 && Math.abs(r.run.metrics?.cs || 0) > 0.05)
+    : null;
+  const wbCfdMetrics = cfdYawRec
+    ? { ...(run.metrics || {}), cs: cfdYawRec.run.metrics.cs, yaw_deg: cfdYawRec.yawDeg }
+    : run.metrics;
+
   const res = analyzeWeightBalanceClient({
     modParts,
     partOffsets: run.config?.part_offsets || {},
     stance: st,
     weightOverrides: state.wbWeightOverrides,
     payloadCfg,
-    cfdMetrics: run.metrics,
+    cfdMetrics: wbCfdMetrics,
   });
 
   // Mounted Accessory Weight Inputs
@@ -1627,7 +1655,8 @@ function refreshStabilityUI() {
     [`70 mph Curve (${s.corner_g.toFixed(2)}g) Gust`, `${s.gust_tip_70_curve_mph.toFixed(1)} mph`, `75% warn @ ${s.gust_warn_70_curve_mph} mph · Lean ${s.roll_angle_curve_deg}°`, ''],
   ].map(([l, v, sub, cls]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val ${cls}">${v}</div><div class="kpi-sub">${sub}</div></div>`).join('');
 
-  el('wb-sail-meta').textContent = `Side Sail Area: ${s.side_area_ft2} ft² (${s.side_area_m2} m²) · Wind CP Height: ${s.side_cp_height_in}" · Roof Load: ${s.roof_load_lbs} lbs`;
+  const cfdCalBadge = cfdYawRec ? ` · ✓ CFD Crosswind Calibrated (${Math.abs(cfdYawRec.yawDeg)}° yaw)` : '';
+  el('wb-sail-meta').textContent = `Side Sail Area: ${s.side_area_ft2} ft² (${s.side_area_m2} m²) · Wind CP Height: ${s.side_cp_height_in}" · Roof Load: ${s.roof_load_lbs} lbs${cfdCalBadge}`;
   el('wb-balance-bars').innerHTML = `
     <div class="wb-bar-card">
       <div class="wb-bar-labels"><span>Front Axle: ${Math.round(s.front_axle_lbs).toLocaleString()} lbs (${s.front_pct}%)</span><span>Rear Axle: ${Math.round(s.rear_axle_lbs).toLocaleString()} lbs (${s.rear_pct}%)</span></div>

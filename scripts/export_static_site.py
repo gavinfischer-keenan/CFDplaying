@@ -458,6 +458,7 @@ def main() -> None:
             k: slim_m[k]
             for k in (
                 "cd", "cda_m2", "cda_ft2", "drag_n", "drag_lbf", "lift_n", "cl", "cs",
+                "side_force_n", "cm_roll", "cm_pitch", "cm_yaw",
                 "ref_area_m2", "aero_power_hp", "aero_power_kw", "aero_gal_per_100mi",
                 "cell_count", "rotating_wheels", "yaw_deg",
             )

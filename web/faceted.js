@@ -175,10 +175,13 @@ export function canonicalBuildTitle(run, partsById) {
 export function canonicalRunLabel(run, partsById, { includePreset = true, includeSpeed = false } = {}) {
   const title = canonicalBuildTitle(run, partsById);
   const parts = [title];
+  const spd = Math.round(parseFloat(run?.config?.speed_mph || 70) || 70);
+  const yaw = parseFloat(run?.config?.yaw_deg || 0) || 0;
+  if (spd !== 70) parts.push(`(${spd} mph)`);
+  if (Math.abs(yaw) >= 0.5) parts.push(`(Yaw ${yaw > 0 ? '+' : ''}${yaw.toFixed(0)}°)`);
   if (includePreset) parts.push(`[${presetInfo(run?.preset).short}]`);
-  if (includeSpeed && run?.config?.speed_mph != null) {
-    const yaw = run.config.yaw_deg ? ` yaw ${run.config.yaw_deg}°` : '';
-    parts.push(`${run.config.speed_mph} mph${yaw}`);
+  if (includeSpeed && spd === 70) {
+    parts.push(`${spd} mph`);
   }
   return parts.join(' ');
 }
@@ -197,12 +200,16 @@ export function buildFacetIndex(completedRuns, parts) {
       const modIds = getRunModPartIds(r, partsById);
       const stKey = stanceKeyFromConfig(r.config);
       const pInfo = presetInfo(r.preset);
+      const yawDeg = Math.round((parseFloat(r.config?.yaw_deg || 0) || 0) * 10) / 10;
+      const speedMph = Math.round(parseFloat(r.config?.speed_mph || 70) || 70);
       return {
         run: r,
         id: r.id,
         modIds,
         modSet: new Set(modIds),
         stanceKey: stKey,
+        yawDeg,
+        speedMph,
         preset: r.preset || 'quick_aero',
         presetTier: pInfo.tier,
         presetShort: pInfo.short,
@@ -271,10 +278,20 @@ export function evaluateFacetState(index, { selectedStance = null, selectedPartI
   const compatibleRuns = pool.filter(rec => matchesSelection(rec, selectedStance, selectedPartIds));
 
   // Exact match runs (same modIds AND same stance, treating null stance as 'stock')
+  // Sort: 70 mph calm 0° yaw first, then highest preset tier, then ascending |yaw|, then alternate speeds
   const effStance = selectedStance || 'stock';
   const exactRuns = compatibleRuns
     .filter(rec => rec.stanceKey === effStance && rec.modIds.length === selectedPartIds.size)
-    .sort((a, b) => b.presetTier - a.presetTier);
+    .sort((a, b) => {
+      const a70 = a.speedMph === 70 ? 0 : 1;
+      const b70 = b.speedMph === 70 ? 0 : 1;
+      if (a70 !== b70) return a70 - b70;
+      const aCalm = Math.abs(a.yawDeg) < 0.5 ? 0 : 1;
+      const bCalm = Math.abs(b.yawDeg) < 0.5 ? 0 : 1;
+      if (aCalm !== bCalm) return aCalm - bCalm;
+      if (a.yawDeg !== b.yawDeg) return Math.abs(a.yawDeg) - Math.abs(b.yawDeg) || a.yawDeg - b.yawDeg;
+      return b.presetTier - a.presetTier;
+    });
 
   // Build option states for every column box
   const columns = FACET_GROUPS.map(g => {
