@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
 """RunPod CPU Worker Orchestrator for TruckCFD Studio.
 
-Spins up N pure-CPU RunPod pods (zero GPU waste — AMD EPYC 32 vCPU / 64 GB RAM),
+Spins up N pure-CPU RunPod pods (AMD EPYC 32 vCPU / 64 GB RAM via RunPod REST API v2),
 atomically claims queued jobs from the BACK of cfd-compute's queue (zero race with
 cfd-compute's local FIFO worker!), runs our exact OpenFOAM + PyVista postprocessing
 pipeline on each pod, streams compact results back into cfd-compute's SQLite DB &
-/srv/cfd/cases, and AUTOMATICALLY TERMINATES every pod once the queue empties.
+/srv/cfd/cases, and AUTOMATICALLY TERMINATES every truckcfd-cpu-* pod once the queue
+empties (plus a RunPod-side `stopAt` safety failsafe).
+
+SAFETY: Only ever manages/terminates pods named `truckcfd-cpu-*`. NEVER touches any
+other pods on the user's RunPod account.
 
 Usage:
     python scripts/runpod_dispatch.py --api-key-file "C:\\Users\\gavin\\OneDrive\\Documents\\runpodapikey.txt" --pods 2
+    python scripts/runpod_dispatch.py --api-key-file "C:\\Users\\gavin\\OneDrive\\Documents\\runpodapikey.txt" --status
+    python scripts/runpod_dispatch.py --api-key-file "C:\\Users\\gavin\\OneDrive\\Documents\\runpodapikey.txt" --terminate-truckcfd
 """
 from __future__ import annotations
 
 import argparse
 import base64
 import concurrent.futures
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import subprocess
@@ -29,11 +36,14 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GRAPHQL_URL = "https://api.runpod.io/graphql"
-REST_URL = "https://rest.runpod.io/v1"
+REST_V2_URL = "https://api.runpod.io/v2"
 DEFAULT_IMAGE = "opencfd/openfoam-default:latest"
 DB_PATH = "/srv/cfd/cfd_studio.db"
+POD_NAME_PREFIX = "truckcfd-cpu-"
 
 # Preferred pure-CPU RunPod flavors: (flavor_id, vcpu_count)
+# cpu5c = AMD EPYC Zen 5 (32 vCPU / 64 GB RAM, ~$1.12/hr)
+# cpu3c = AMD EPYC Zen 3 (32 vCPU / 64 GB RAM, ~$0.96/hr)
 PREFERRED_CPU_FLAVORS: list[tuple[str, int]] = [
     ("cpu5c", 32),
     ("cpu3c", 32),
@@ -44,6 +54,7 @@ PREFERRED_CPU_FLAVORS: list[tuple[str, int]] = [
 ]
 
 _CLAIM_LOCK = threading.Lock()
+_SSH_IDENTITY: list[str] = []
 
 
 def _get_api_key(cli_key: str | None, key_file: str | None) -> str:
@@ -64,7 +75,7 @@ def rp_graphql(api_key: str, query: str, variables: dict[str, Any] | None = None
     req = urllib.request.Request(
         f"{GRAPHQL_URL}?api_key={api_key}",
         data=body,
-        headers={"Content-Type": "application/json", "User-Agent": "TruckCFD-RunPod/1.0"},
+        headers={"Content-Type": "application/json", "User-Agent": "TruckCFD-RunPod/2.0"},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
@@ -77,12 +88,12 @@ def rp_graphql(api_key: str, query: str, variables: dict[str, Any] | None = None
 def rp_rest(api_key: str, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
     body = json.dumps(payload).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(
-        f"{REST_URL}{path}",
+        f"{REST_V2_URL}{path}",
         data=body,
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "User-Agent": "TruckCFD-RunPod/1.0",
+            "User-Agent": "TruckCFD-RunPod/2.0",
         },
         method=method,
     )
@@ -92,59 +103,110 @@ def rp_rest(api_key: str, method: str, path: str, payload: dict[str, Any] | None
             return json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as exc:
         err_txt = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"RunPod REST {method} {path} failed ({exc.code}): {err_txt}") from exc
+        raise RuntimeError(f"RunPod REST v2 {method} {path} failed ({exc.code}): {err_txt}") from exc
 
 
 def list_cpu_flavors(api_key: str) -> list[dict[str, Any]]:
+    return rp_rest(api_key, "GET", "/catalog/cpus").get("cpus") or []
+
+
+def list_all_pods_gql(api_key: str) -> tuple[float, list[dict[str, Any]]]:
     q = """
     query {
-      cpuFlavors {
-        id groupId groupName displayName minVcpu maxVcpu ramMultiplier diskLimitPerVcpu
+      myself {
+        clientBalance
+        pods {
+          id
+          name
+          desiredStatus
+          costPerHr
+          vcpuCount
+          memoryInGb
+          runtime {
+            uptimeInSeconds
+            ports {
+              ip
+              isIpPublic
+              privatePort
+              publicPort
+              type
+            }
+          }
+        }
       }
     }
     """
-    return rp_graphql(api_key, q).get("cpuFlavors") or []
+    m = rp_graphql(api_key, q).get("myself") or {}
+    return float(m.get("clientBalance") or 0.0), (m.get("pods") or [])
 
 
-def read_local_ssh_pubkey() -> str:
-    for p in (Path.home() / ".ssh" / "id_ed25519.pub", Path.home() / ".ssh" / "id_rsa.pub"):
-        if p.is_file():
-            return p.read_text(encoding="utf-8").strip()
-    raise SystemExit("No local SSH public key found in ~/.ssh/id_ed25519.pub or id_rsa.pub")
+def find_local_ssh_keypair() -> tuple[str, str]:
+    ssh_dir = Path.home() / ".ssh"
+    for name in ("id_ed25519", "id_ed25519_pve", "id_rsa", "id_ed25519_github"):
+        pub = ssh_dir / f"{name}.pub"
+        priv = ssh_dir / name
+        if pub.is_file() and priv.is_file():
+            return str(priv), pub.read_text(encoding="utf-8").strip()
+    raise SystemExit(f"No local SSH keypair found in {ssh_dir}")
 
 
-def create_cpu_pod(api_key: str, name: str, pubkey: str, flavor_override: str | None = None, vcpus_override: int | None = None) -> dict[str, Any]:
+def create_cpu_pod(
+    api_key: str,
+    name: str,
+    pubkey: str,
+    flavor_override: str | None = None,
+    vcpus_override: int | None = None,
+    max_hours: float = 11.0,
+) -> dict[str, Any]:
+    assert name.startswith(POD_NAME_PREFIX), f"Refusing to create pod without prefix {POD_NAME_PREFIX}"
     candidates = (
         [(flavor_override, vcpus_override or 32)]
         if flavor_override
         else [(f, vcpus_override or v) for f, v in PREFERRED_CPU_FLAVORS]
     )
     startup_sh = (
-        "mkdir -p /root/.ssh /run/sshd && chmod 700 /root/.ssh && "
-        "printf '%s\\n' \"$PUBLIC_KEY\" > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && "
-        "export DEBIAN_FRONTEND=noninteractive && "
-        "apt-get update -qq && "
-        "apt-get install -y -qq openssh-server python3 python3-venv python3-pip xvfb libgl1 libosmesa6 libxrender1 libxt6 rsync >/dev/null 2>&1 && "
-        "sed -i 's/#PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config && "
-        "/usr/sbin/sshd && echo SSHD_STARTED && sleep infinity"
+        "set -e\n"
+        "mkdir -p /root/.ssh /run/sshd\n"
+        "chmod 700 /root/.ssh\n"
+        "printf '%s\\n' \"$PUBLIC_KEY\" > /root/.ssh/authorized_keys\n"
+        "chmod 600 /root/.ssh/authorized_keys\n"
+        "export DEBIAN_FRONTEND=noninteractive\n"
+        "apt-get update -qq\n"
+        "apt-get install -y -qq openssh-server python3 python3-venv python3-pip xvfb "
+        "libgl1 libosmesa6 libegl1 libxrender1 libxt6 libglib2.0-0 libfontconfig1 rsync >/dev/null 2>&1\n"
+        "sed -i 's/^#\\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config\n"
+        "sed -i 's/^#\\?PubkeyAuthentication.*/PubkeyAuthentication yes/' /etc/ssh/sshd_config\n"
+        "ssh-keygen -A >/dev/null 2>&1 || true\n"
+        "/usr/sbin/sshd\n"
+        "echo SSHD_STARTED\n"
+        "exec sleep infinity\n"
     )
-    last_err = None
+    startup_b64 = base64.b64encode(startup_sh.encode("utf-8")).decode("ascii")
+    stop_at = (datetime.now(timezone.utc) + timedelta(hours=max_hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    last_err: Exception | None = None
     for flavor, vcpus in candidates:
-        payload = {
+        payload: dict[str, Any] = {
             "name": name,
-            "computeType": "CPU",
-            "cpuFlavorIds": [flavor],
-            "vcpuCount": int(vcpus),
-            "imageName": DEFAULT_IMAGE,
-            "containerDiskInGb": 80,
+            "image": DEFAULT_IMAGE,
+            "cpu": {"id": flavor, "vcpuCount": int(vcpus)},
+            "cloud": "SECURE",
+            "disk": 80,
             "ports": ["22/tcp"],
-            "supportPublicIp": True,
-            "env": {"PUBLIC_KEY": pubkey},
-            "dockerStartCmd": ["bash", "-lc", startup_sh],
+            "env": {
+                "PUBLIC_KEY": pubkey,
+                "BOOTSTRAP_B64": startup_b64,
+            },
+            "args": "bash -c base64${IFS}-d<<<$BOOTSTRAP_B64|bash",
+            "stopAt": stop_at,
         }
         try:
             pod = rp_rest(api_key, "POST", "/pods", payload)
-            print(f"[runpod] Created CPU pod {pod.get('id')} ({name}, flavor={flavor}, vcpu={vcpus}, $/hr={pod.get('costPerHr')})", flush=True)
+            cost = pod.get("cost") or pod.get("costPerHr")
+            print(
+                f"[runpod] Created CPU pod {pod.get('id')} ({name}, flavor={flavor}, vcpu={vcpus}, $/hr={cost}, stopAt={stop_at})",
+                flush=True,
+            )
             return pod
         except Exception as exc:
             last_err = exc
@@ -152,18 +214,42 @@ def create_cpu_pod(api_key: str, name: str, pubkey: str, flavor_override: str | 
     raise RuntimeError(f"Could not provision any RunPod CPU pod: {last_err}")
 
 
-def wait_for_pod_ssh(api_key: str, pod_id: str, timeout_s: int = 420) -> tuple[str, int, int]:
-    t0 = time.time()
-    while time.time() - t0 < timeout_s:
+def _extract_ssh_endpoint(api_key: str, pod_id: str) -> tuple[str | None, int | None]:
+    # 1. Check REST v2 /pods/{id}
+    try:
         info = rp_rest(api_key, "GET", f"/pods/{pod_id}")
-        ip = info.get("publicIp")
-        port_map = info.get("portMappings") or {}
-        ssh_port = port_map.get("22") or port_map.get(22)
+        ssh_obj = info.get("ssh") or {}
+        direct = ssh_obj.get("direct") if isinstance(ssh_obj, dict) else None
+        if isinstance(direct, dict) and direct.get("host") and direct.get("port"):
+            return str(direct["host"]), int(direct["port"])
+        if isinstance(direct, dict) and direct.get("ip") and direct.get("port"):
+            return str(direct["ip"]), int(direct["port"])
+    except Exception:
+        pass
+    # 2. Fallback to GraphQL runtime.ports (proven reliable across all RunPod pods)
+    try:
+        _, pods = list_all_pods_gql(api_key)
+        for p in pods:
+            if p.get("id") == pod_id:
+                rt = p.get("runtime") or {}
+                for pt in rt.get("ports") or []:
+                    if int(pt.get("privatePort") or 0) == 22 and pt.get("isIpPublic") and pt.get("ip") and pt.get("publicPort"):
+                        return str(pt["ip"]), int(pt["publicPort"])
+    except Exception:
+        pass
+    return None, None
+
+
+def wait_for_pod_ssh(api_key: str, pod_id: str, timeout_s: int = 480) -> tuple[str, int, int]:
+    t0 = time.time()
+    last_log = 0.0
+    while time.time() - t0 < timeout_s:
+        ip, ssh_port = _extract_ssh_endpoint(api_key, pod_id)
         if ip and ssh_port:
             proc = subprocess.run(
                 [
-                    "ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
-                    "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=5",
+                    "ssh", *_SSH_IDENTITY, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+                    "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=6",
                     "-p", str(ssh_port), f"root@{ip}", "echo READY_OF && nproc",
                 ],
                 capture_output=True, text=True,
@@ -171,24 +257,59 @@ def wait_for_pod_ssh(api_key: str, pod_id: str, timeout_s: int = 420) -> tuple[s
             if proc.returncode == 0 and "READY_OF" in proc.stdout:
                 vcpus = int(proc.stdout.strip().splitlines()[-1])
                 print(f"[runpod] Pod {pod_id} SSH ready at {ip}:{ssh_port} ({vcpus} vCPUs)", flush=True)
-                return str(ip), int(ssh_port), vcpus
+                return ip, ssh_port, vcpus
+        if time.time() - last_log > 30:
+            print(f"[runpod] Waiting for pod {pod_id} SSH ({int(time.time() - t0)}s elapsed, endpoint={ip}:{ssh_port})...", flush=True)
+            last_log = time.time()
         time.sleep(8)
     raise TimeoutError(f"Pod {pod_id} SSH did not become ready within {timeout_s}s")
 
 
 def terminate_pod(api_key: str, pod_id: str) -> None:
+    # Safety check: verify pod name starts with truckcfd-cpu- before terminating!
+    try:
+        _, pods = list_all_pods_gql(api_key)
+        match = [p for p in pods if p.get("id") == pod_id]
+        if match and not str(match[0].get("name") or "").startswith(POD_NAME_PREFIX):
+            print(f"[runpod] SAFETY REFUSAL: Pod {pod_id} ({match[0].get('name')}) is not a {POD_NAME_PREFIX}* pod!", flush=True)
+            return
+    except Exception:
+        pass
+
+    errors: list[str] = []
+    # Try REST v2 DELETE /pods/{id}
     try:
         rp_rest(api_key, "DELETE", f"/pods/{pod_id}")
-        print(f"[runpod] Terminated pod {pod_id}", flush=True)
+        print(f"[runpod] Terminated pod {pod_id} (REST DELETE)", flush=True)
+        return
     except Exception as exc:
-        print(f"[runpod] Warning terminating pod {pod_id}: {exc}", flush=True)
+        errors.append(f"REST DELETE: {exc}")
+
+    # Try REST v2 POST /pods/{id}/terminate
+    try:
+        rp_rest(api_key, "POST", f"/pods/{pod_id}/terminate", {})
+        print(f"[runpod] Terminated pod {pod_id} (REST POST /terminate)", flush=True)
+        return
+    except Exception as exc:
+        errors.append(f"REST terminate: {exc}")
+
+    # Fallback GraphQL podTerminate
+    try:
+        rp_graphql(api_key, "mutation($id: String!) { podTerminate(input: {podId: $id}) }", {"id": pod_id})
+        print(f"[runpod] Terminated pod {pod_id} (GraphQL podTerminate)", flush=True)
+        return
+    except Exception as exc:
+        errors.append(f"GraphQL podTerminate: {exc}")
+
+    print(f"[runpod] WARNING: Could not confirm termination of {pod_id}: {' | '.join(errors)}", flush=True)
 
 
 def ssh_pod(ip: str, port: int, cmd: str, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            "ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
-            "-o", "UserKnownHostsFile=/dev/null", "-p", str(port), f"root@{ip}", cmd,
+            "ssh", *_SSH_IDENTITY, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null", "-o", "ServerAliveInterval=30",
+            "-p", str(port), f"root@{ip}", cmd,
         ],
         check=check,
     )
@@ -205,7 +326,7 @@ def bootstrap_pod_worker(ip: str, port: int) -> None:
     )
     subprocess.run(
         [
-            "scp", "-r", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+            "scp", *_SSH_IDENTITY, "-r", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
             "-P", str(port), str(REPO_ROOT / "cfd_studio"), f"root@{ip}:/opt/cfd-studio/",
         ],
         check=True,
@@ -213,7 +334,7 @@ def bootstrap_pod_worker(ip: str, port: int) -> None:
     p_src = subprocess.Popen(["ssh", "-o", "BatchMode=yes", "cfd-compute", "tar -C /srv/cfd -czf - library"], stdout=subprocess.PIPE)
     p_dst = subprocess.Popen(
         [
-            "ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+            "ssh", *_SSH_IDENTITY, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
             "-p", str(port), f"root@{ip}", "tar -C /srv/cfd -xzf -",
         ],
         stdin=p_src.stdout,
@@ -352,6 +473,7 @@ is_transient = bool(meta['transient'])
 mpi = f"mpirun --allow-run-as-root --use-hwthread-cpus --oversubscribe -np {{n_cores}}"
 
 def run_step(cmd: str, log_name: str) -> None:
+    print(f"[pod-step] {{log_name}} ...", flush=True)
     full = f'source "{{bashrc}}" && cd "{{case_dir}}" && {{cmd}}'
     with (case_dir / log_name).open('w', encoding='utf-8') as lf:
         p = subprocess.run(['bash', '-lc', full], stdout=lf, stderr=subprocess.STDOUT)
@@ -402,20 +524,21 @@ if is_transient:
     shutil.copyfile(case_dir / "system" / "fvSolution.transient", case_dir / "system" / "fvSolution")
     run_step(f"{{mpi}} pimpleFoam -parallel", "log.pimpleFoam")
 
+print("[pod-step] postprocess_case ...", flush=True)
 metrics = postprocess_case(case_dir, meta)
 try:
     run_zero_recompute_diagnostics(case_dir, meta)
 except Exception as exc:
-    print("DIAG_WARN:", exc)
+    print("DIAG_WARN:", exc, flush=True)
 (case_dir / "metrics.json").write_text(json.dumps(metrics), encoding="utf-8")
-print("JOB_COMPLETE_OK", rid, "Cd=", metrics.get("cd"), "Fd=", metrics.get("drag_n"))
+print("JOB_COMPLETE_OK", {rid!r}, "Cd=", metrics.get("cd"), "Fd=", metrics.get("drag_n"), flush=True)
 """
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as jf:
         json.dump(job, jf)
         jpath = jf.name
     try:
         subprocess.run(
-            ["scp", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-P", str(port), jpath, f"root@{ip}:/tmp/job_{rid}.json"],
+            ["scp", *_SSH_IDENTITY, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-P", str(port), jpath, f"root@{ip}:/tmp/job_{rid}.json"],
             check=True,
         )
     finally:
@@ -432,7 +555,7 @@ print("JOB_COMPLETE_OK", rid, "Cd=", metrics.get("cd"), "Fd=", metrics.get("drag
         "renders postProcessing/cuttingPlanes postProcessing/multiSlices postProcessing/wakeBalloon 2>/dev/null)"
     )
     p_src = subprocess.Popen(
-        ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-p", str(port), f"root@{ip}", tar_cmd],
+        ["ssh", *_SSH_IDENTITY, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-p", str(port), f"root@{ip}", tar_cmd],
         stdout=subprocess.PIPE,
     )
     p_dst = subprocess.Popen(["ssh", "-o", "BatchMode=yes", "cfd-compute", f"mkdir -p {case_dir} && tar -C {case_dir} -xzf -"], stdin=p_src.stdout)
@@ -463,14 +586,37 @@ print('IMPORTED_TO_DB:', {rid!r}, 'Cd=', metrics.get('cd'), 'Fd=', metrics.get('
     print(f"[{worker_label} {ip}] Finished & imported {rid} in {(time.time() - t0)/60:.1f} min!", flush=True)
 
 
+def cmd_status(api_key: str) -> None:
+    bal, pods = list_all_pods_gql(api_key)
+    ours = [p for p in pods if str(p.get("name") or "").startswith(POD_NAME_PREFIX)]
+    others = [p for p in pods if not str(p.get("name") or "").startswith(POD_NAME_PREFIX)]
+    print(f"RunPod Balance: ${bal:.2f} | TruckCFD CPU Pods: {len(ours)} | Other User Pods (untouched): {len(others)}")
+    for p in ours:
+        rt = p.get("runtime") or {}
+        print(f"  - {p['id']}  {p['name']}  status={p['desiredStatus']}  vcpu={p['vcpuCount']}  ram={p['memoryInGb']}GB  ${p['costPerHr']}/hr  up={rt.get('uptimeInSeconds')}s")
+
+
+def cmd_terminate_truckcfd(api_key: str) -> None:
+    _, pods = list_all_pods_gql(api_key)
+    ours = [p for p in pods if str(p.get("name") or "").startswith(POD_NAME_PREFIX)]
+    if not ours:
+        print("No truckcfd-cpu-* pods running.")
+        return
+    for p in ours:
+        terminate_pod(api_key, p["id"])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="RunPod CPU worker fleet for TruckCFD Studio")
     parser.add_argument("--api-key", help="RunPod API key")
     parser.add_argument("--api-key-file", help="Path to text file containing RunPod API key")
     parser.add_argument("--list-types", action="store_true", help="List available RunPod CPU flavors and exit")
+    parser.add_argument("--status", action="store_true", help="Show active truckcfd-cpu-* pods and exit")
+    parser.add_argument("--terminate-truckcfd", action="store_true", help="Terminate ONLY truckcfd-cpu-* pods and exit")
     parser.add_argument("--pods", type=int, default=2, help="Number of CPU pods to run in parallel")
     parser.add_argument("--flavor", help="Specific RunPod CPU flavor ID (e.g. cpu5c, cpu3c)")
     parser.add_argument("--vcpus", type=int, default=32, help="vCPUs per CPU pod (default 32)")
+    parser.add_argument("--max-hours", type=float, default=11.0, help="RunPod-side stopAt safety cap in hours")
     parser.add_argument("--include-ultimate", action="store_true", help="Also let RunPod pods claim ULTIMATE jobs")
     args = parser.parse_args()
 
@@ -478,12 +624,26 @@ def main() -> None:
     if args.list_types:
         print(json.dumps(list_cpu_flavors(api_key), indent=2))
         return
+    if args.status:
+        cmd_status(api_key)
+        return
+    if args.terminate_truckcfd:
+        cmd_terminate_truckcfd(api_key)
+        return
 
-    pubkey = read_local_ssh_pubkey()
+    privkey, pubkey = find_local_ssh_keypair()
+    _SSH_IDENTITY[:] = ["-i", privkey]
     pod_ids: list[str] = []
     try:
         for i in range(args.pods):
-            pod = create_cpu_pod(api_key, f"truckcfd-cpu-{i+1}", pubkey, flavor_override=args.flavor, vcpus_override=args.vcpus)
+            pod = create_cpu_pod(
+                api_key,
+                f"{POD_NAME_PREFIX}{i+1}",
+                pubkey,
+                flavor_override=args.flavor,
+                vcpus_override=args.vcpus,
+                max_hours=args.max_hours,
+            )
             pod_ids.append(pod["id"])
 
         def worker_loop(idx: int, pid: str) -> None:
