@@ -91,7 +91,7 @@ try:
             count += 1
             total_bytes += len(content)
     assert (staging / 'index.html').is_file(), 'Missing index.html in bundle'
-    assert (staging / 'data' / 'manifest.json').is_file(), 'Missing data/manifest.json in bundle'
+    assert (staging / 'data' / 'index.json').is_file(), 'Missing data/index.json in bundle'
     if old.exists():
         shutil.rmtree(old)
     if target.exists():

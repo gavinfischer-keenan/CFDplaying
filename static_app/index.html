@@ -141,18 +141,18 @@
     <!-- TAB 3: 3D WIND TUNNEL & RUN RESULTS -->
     <section class="tab-panel" id="tab-results">
       <div class="results-toolbar card">
-        <div class="card-header" style="margin-bottom:8px;">
-          <h3>Inspect Completed Run <span id="res-history-count" class="badge" style="margin-left:6px;">0</span></h3>
-          <div class="row-select">
-            <label class="field inline-field">
-              <span>Active Build:</span>
-              <select id="res-run-select"></select>
-            </label>
+        <div class="card-header" style="margin-bottom:0;">
+          <div>
+            <span class="hint" style="text-transform:uppercase;font-weight:800;letter-spacing:0.5px;">Inspecting Configured Build</span>
+            <h2 id="res-active-title" style="margin:3px 0 4px;font-size:18px;color:#f8fafc;">Base Truck (Stock)</h2>
             <div id="res-meta-badges" class="meta-badges"></div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button" class="btn-secondary" id="btn-res-back-config">← Change Build in Configurator</button>
             <button type="button" class="btn-secondary" id="btn-res-open-wb">Analyze W&amp;B / Tip-Over →</button>
           </div>
         </div>
-        <div id="res-history-grid" class="res-history-grid"></div>
+        <div id="res-quick-switch" class="facet-parts-chips hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);"></div>
       </div>
 
       <div id="res-content">
@@ -216,10 +216,12 @@
             <p class="tiny-help" style="margin-top:0;margin-bottom:10px;">
               100% live browser physics: computes <strong>3D CG</strong>, <strong>Front/Rear &amp; L/R Axle Loads</strong>, <strong>Coil-Spring Off-Camber Tip-Over Angle</strong>, and <strong>Highway Crosswind Gust Rollover Envelopes</strong> using exact 3D STL centroids and solved CFD lift/side coefficients.
             </p>
-            <label class="field">
-              <span>Select Tested Build (Auto-Loads Parts, Stance &amp; CFD Lift)</span>
-              <select id="wb-build-run"></select>
-            </label>
+            <div style="background:#0d1320;border:1px solid var(--border);border-radius:8px;padding:9px 11px;margin-bottom:10px;">
+              <div class="hint" style="text-transform:uppercase;font-weight:800;letter-spacing:0.4px;font-size:10px;">Active Build from Configurator</div>
+              <div id="wb-active-build-name" style="font-weight:800;font-size:13.5px;color:#f8fafc;margin:3px 0 7px;">Base Truck (Stock)</div>
+              <button type="button" class="btn-xs" id="btn-wb-back-config">← Change Build in Configurator</button>
+              <div id="wb-quick-switch" class="facet-parts-chips hidden" style="margin-top:8px;"></div>
+            </div>
 
             <div class="row-2">
               <label class="field">
@@ -474,6 +476,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=6"></script>
+  <script type="module" src="./app.js?v=7"></script>
 </body>
 </html>

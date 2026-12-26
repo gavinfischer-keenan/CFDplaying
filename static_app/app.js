@@ -65,10 +65,38 @@ const state = {
   lightboxItems: [],
   lightboxIndex: 0,
   lbSlice: { active: false, runId: null, group: 'y', key: 'y3_centerline', field: 'u_mag' },
+  // Lazy per-run detail cache (scales to 3,000+ runs!)
+  detailCache: new Map(),
   // W&B
   wbRunId: null,
   wbWeightOverrides: {},
 };
+
+async function ensureRunDetail(runId) {
+  const run = state.runsById.get(runId);
+  if (!run) return null;
+  if (run._detailLoaded) return run;
+  if (state.detailCache.has(runId)) {
+    const d = state.detailCache.get(runId);
+    Object.assign(run, { slices: d.slices, audio: d.audio, _detailLoaded: true });
+    run.metrics = { ...run.metrics, part_breakdown: d.part_breakdown, acoustics: d.acoustics };
+    return run;
+  }
+  const res = await fetch(`./data/runs/${runId}/detail.json`);
+  if (res.ok) {
+    const d = await res.json();
+    state.detailCache.set(runId, d);
+    run.slices = d.slices || {};
+    run.audio = d.audio || {};
+    run.metrics = {
+      ...run.metrics,
+      part_breakdown: d.part_breakdown || [],
+      acoustics: d.acoustics || run.metrics?.acoustics || {},
+    };
+    run._detailLoaded = true;
+  }
+  return run;
+}
 
 // ---------- Interactive 3D Viewer State ----------
 const v3d = {
@@ -93,6 +121,7 @@ const v3d = {
 function switchTab(tabName) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${tabName}`));
+  if (tabName === 'results' && state.activeRunId) selectResultRun(state.activeRunId);
   if (tabName === 'stability') refreshStabilityUI();
   if (tabName === 'winners') renderWinnersTab();
   setTimeout(() => window.dispatchEvent(new Event('resize')), 40);
@@ -179,7 +208,10 @@ function renderFacetConfigurator() {
     const estMpg = isStockBuild ? refMpg : (100.0 / Math.max(0.5, refGal100 + ((m.aero_gal_per_100mi || 0) - baseGal)));
     const dMpg = estMpg - refMpg;
     const isAdded = state.pinnedRunIds.includes(activeRec.id);
-    const previewImg = activeRec.run.slices?.surface_cp || activeRec.run.slices?.y3_centerline_u_mag || '';
+    const previewImg = activeRec.run.preview_img || activeRec.run.slices?.surface_cp || activeRec.run.slices?.y3_centerline_u_mag || '';
+    // Keep Tab 3 & Tab 4 automatically synchronized with the active configured build!
+    state.activeRunId = activeRec.id;
+    state.wbRunId = activeRec.id;
 
     const tierBtns = evalState.exactRuns.length > 1
       ? `<div class="facet-tier-pills" style="margin-top:4px;"><span class="hint" style="margin-right:4px;align-self:center;">Mesh Tier:</span>` +
@@ -274,17 +306,17 @@ function renderFacetConfigurator() {
     });
     el('btn-facet-wb-exact')?.addEventListener('click', () => {
       state.wbRunId = activeRec.id;
-      if (el('wb-build-run')) el('wb-build-run').value = activeRec.id;
       switchTab('stability');
     });
   } else if (evalState.uniqueCompatibleBuilds.length > 0) {
+    const totalMatches = evalState.uniqueCompatibleBuilds.length;
     matchBanner.innerHTML = `
       <div class="facet-match-banner subset">
         <div style="width:100%;">
-          <div class="facet-match-title">Partial Build Selected — Found in ${evalState.uniqueCompatibleBuilds.length} Tested Configuration${evalState.uniqueCompatibleBuilds.length === 1 ? '' : 's'}</div>
-          <div class="hint" style="margin-top:2px;">Click a tested configuration below to load its preview &amp; 3D wind tunnel, or keep clicking highlighted options in the boxes:</div>
+          <div class="facet-match-title">Partial Selection — Matches ${totalMatches} Tested Build${totalMatches === 1 ? '' : 's'}</div>
+          <div class="hint" style="margin-top:2px;">${totalMatches > 4 ? 'Keep clicking highlighted options below to narrow down, or pick one of the closest matches:' : 'Click a matching configuration below to load it, or keep clicking highlighted options:'}</div>
           <div class="facet-subset-list">
-            ${evalState.uniqueCompatibleBuilds.slice(0, 6).map(rec => `
+            ${evalState.uniqueCompatibleBuilds.slice(0, 4).map(rec => `
               <button type="button" class="facet-subset-btn" data-select-build="${rec.id}">
                 ${rec.title} · ${rec.run.metrics?.drag_n?.toFixed(0) ?? '—'} N (${rec.presetShort}) →
               </button>
@@ -346,7 +378,7 @@ function renderFacetConfigurator() {
   });
 }
 
-function renderPinTrayAndCompare() {
+async function renderPinTrayAndCompare() {
   const secCard = el('compare-section-card');
   const tray = el('pin-tray');
   const cntBadge = el('pin-count-badge');
@@ -359,6 +391,9 @@ function renderPinTrayAndCompare() {
     return;
   }
   if (secCard) secCard.classList.remove('hidden');
+
+  // Lazy-load detail.json for pinned builds in parallel (for part breakdown, slices & acoustics)
+  await Promise.all(state.pinnedRunIds.map(id => ensureRunDetail(id)));
 
   // Always compute ΔDrag & Est. MPG against each run's tier-matched Stock Base Truck (no giant dropdown!)
   const stockByTier = new Map();
@@ -814,43 +849,40 @@ function runPairwiseCompare() {
   });
 }
 
-// ---------- Tab 2: Results, 6 Slice Boxes, Solution Hunter, Acoustics ----------
-function renderResultsHistoryGrid() {
-  const host = el('res-history-grid');
-  const cnt = el('res-history-count');
-  if (cnt) cnt.textContent = String(state.runs.length);
+// ---------- Tab 3: Results, 6 Slice Boxes, Aeroacoustics (Zero Flat Run Lists!) ----------
+function renderQuickSwitchStrip(hostId, activeId, onPick) {
+  const host = el(hostId);
   if (!host) return;
-  host.innerHTML = state.runs.map(r => {
-    const m = r.metrics || {};
-    const title = canonicalBuildTitle(r, state.partsById);
-    const pi = presetInfo(r.preset);
-    const active = r.id === state.activeRunId ? ' active' : '';
-    return `
-      <div class="res-hist-card${active}" data-id="${r.id}">
-        <div class="res-hist-top"><strong title="${title}">${title}</strong></div>
-        <div class="res-hist-meta">
-          <span>Cd ${m.cd?.toFixed(4) ?? '—'} · ${m.drag_n?.toFixed(1) ?? '—'} N</span>
-          <span class="tier-badge ${pi.cls}">${pi.short}</span>
-        </div>
-      </div>
-    `;
-  }).join('');
-  host.querySelectorAll('.res-hist-card').forEach(c => {
-    c.addEventListener('click', () => selectResultRun(c.dataset.id));
+  if (state.pinnedRunIds.length < 2) {
+    host.classList.add('hidden');
+    host.innerHTML = '';
+    return;
+  }
+  host.classList.remove('hidden');
+  host.innerHTML = '<span class="hint" style="align-self:center;margin-right:4px;">Your Compare List:</span>' +
+    state.pinnedRunIds.map(id => {
+      const r = state.runsById.get(id);
+      if (!r) return '';
+      const active = id === activeId;
+      return `<button type="button" class="btn-xs${active ? ' btn-primary' : ''}" data-qs-id="${id}">${canonicalBuildTitle(r, state.partsById)}</button>`;
+    }).join('');
+  host.querySelectorAll('[data-qs-id]').forEach(btn => {
+    btn.addEventListener('click', () => onPick(btn.dataset.qsId));
   });
 }
 
-function selectResultRun(runId) {
-  const run = state.runsById.get(runId);
+async function selectResultRun(runId) {
+  const run = await ensureRunDetail(runId);
   if (!run) return;
   state.activeRunId = runId;
-  if (el('res-run-select')) el('res-run-select').value = runId;
-  renderResultsHistoryGrid();
 
   const m = run.metrics || {};
   const title = canonicalBuildTitle(run, state.partsById);
   const pi = presetInfo(run.preset);
   const stKey = stanceKeyFromConfig(run.config);
+
+  if (el('res-active-title')) el('res-active-title').textContent = title;
+  renderQuickSwitchStrip('res-quick-switch', runId, (id) => selectResultRun(id));
 
   // Meta badges
   const badges = [
@@ -1485,11 +1517,16 @@ function close3DViewer() {
   el('viewer3d-modal').classList.add('hidden');
 }
 
-// ---------- Tab 3: Client-Side Weight & Balance / Tip-Over ----------
+// ---------- Tab 4: Client-Side Weight & Balance / Tip-Over (Zero Flat Run Lists!) ----------
 function refreshStabilityUI() {
-  const run = state.runsById.get(el('wb-build-run')?.value || state.wbRunId) || state.runs[0];
+  const run = state.runsById.get(state.wbRunId || state.activeRunId) || state.runs[0];
   if (!run) return;
   state.wbRunId = run.id;
+  if (el('wb-active-build-name')) el('wb-active-build-name').textContent = `${canonicalBuildTitle(run, state.partsById)} [${presetInfo(run.preset).short}]`;
+  renderQuickSwitchStrip('wb-quick-switch', run.id, (id) => {
+    state.wbRunId = id;
+    refreshStabilityUI();
+  });
 
   const modParts = (run.part_ids || [])
     .map(id => state.partsById.get(id))
@@ -1621,40 +1658,16 @@ function refreshStabilityUI() {
 }
 
 // ---------- Boot & Event Bindings ----------
-function populateDropdowns() {
-  const refSel = el('multi-ref-run');
-  const cmpBase = el('cmp-base');
-  const cmpMod = el('cmp-mod');
-  const resSel = el('res-run-select');
-  const wbSel = el('wb-build-run');
-
-  for (const sel of [refSel, cmpBase, cmpMod, resSel, wbSel]) {
-    if (!sel) continue;
-    sel.innerHTML = '';
-    for (const r of state.runs) {
-      const opt = document.createElement('option');
-      opt.value = r.id;
-      opt.textContent = `${canonicalRunLabel(r, state.partsById, { includePreset: true })} (Cd ${r.metrics?.cd?.toFixed(3) ?? '—'})`;
-      sel.appendChild(opt);
-    }
-  }
-
-  // Pick Base Truck (Quick Aero) as Reference Baseline, and Base Truck (ULTIMATE) as default 3D / W&B run!
-  const stockQuick = state.runs.find(r => {
-    const mods = (r.part_ids || []).filter(id => state.partsById.get(id)?.role !== 'base' && id !== '2dba0a5255');
-    return mods.length === 0 && stanceKeyFromConfig(r.config) === 'stock' && r.preset === 'quick_aero';
-  }) || state.runs[0];
+function pickDefaultStockRun() {
   const ultBase = state.runs.find(r => {
     const mods = (r.part_ids || []).filter(id => state.partsById.get(id)?.role !== 'base' && id !== '2dba0a5255');
     return mods.length === 0 && stanceKeyFromConfig(r.config) === 'stock' && r.preset === 'ultimate';
-  }) || stockQuick;
-  const tonneauRun = state.runs.find(r => /tonneau/i.test(canonicalBuildTitle(r, state.partsById)) && r.preset === 'quick_aero') || state.runs[Math.min(1, state.runs.length - 1)];
-
-  if (refSel && stockQuick) refSel.value = stockQuick.id;
-  if (cmpBase && stockQuick) cmpBase.value = stockQuick.id;
-  if (cmpMod && tonneauRun) cmpMod.value = tonneauRun.id;
-  if (resSel && ultBase) resSel.value = ultBase.id;
-  if (wbSel && ultBase) wbSel.value = ultBase.id;
+  });
+  const anyBase = state.runs.find(r => {
+    const mods = (r.part_ids || []).filter(id => state.partsById.get(id)?.role !== 'base' && id !== '2dba0a5255');
+    return mods.length === 0 && stanceKeyFromConfig(r.config) === 'stock';
+  });
+  return ultBase || anyBase || state.runs[0];
 }
 
 function bindEvents() {
@@ -1708,22 +1721,16 @@ function bindEvents() {
   });
   el('multi-slice-type')?.addEventListener('change', renderPinTrayAndCompare);
 
-  // Results tab
-  el('res-run-select')?.addEventListener('change', (e) => selectResultRun(e.target.value));
+  // Results & Stability navigation back to universal Configurator
+  el('btn-res-back-config')?.addEventListener('click', () => switchTab('compare'));
+  el('btn-wb-back-config')?.addEventListener('click', () => switchTab('compare'));
   el('btn-res-open-wb')?.addEventListener('click', () => {
-    if (state.activeRunId) {
-      state.wbRunId = state.activeRunId;
-      if (el('wb-build-run')) el('wb-build-run').value = state.activeRunId;
-    }
+    if (state.activeRunId) state.wbRunId = state.activeRunId;
     switchTab('stability');
-  });
-  el('btn-hunter-3d')?.addEventListener('click', () => {
-    const run = state.runsById.get(state.activeRunId);
-    if (run) open3DViewer(run.id, canonicalBuildTitle(run, state.partsById), { field: 'drag_density', showWake: true, showHotspots: true });
   });
 
   // Stability tab
-  for (const id of ['wb-build-run', 'wb-curb', 'wb-driver', 'wb-fpass', 'wb-rpass', 'wb-bed-cargo', 'wb-roof-cargo', 'wb-corner-g']) {
+  for (const id of ['wb-curb', 'wb-driver', 'wb-fpass', 'wb-rpass', 'wb-bed-cargo', 'wb-roof-cargo', 'wb-corner-g']) {
     el(id)?.addEventListener('change', refreshStabilityUI);
   }
   el('btn-wb-recalc')?.addEventListener('click', refreshStabilityUI);
@@ -1783,7 +1790,7 @@ function bindEvents() {
 async function boot() {
   bindEvents();
   try {
-    const res = await fetch('./data/manifest.json');
+    const res = await fetch('./data/index.json');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const manifest = await res.json();
     state.manifest = manifest;
@@ -1793,11 +1800,15 @@ async function boot() {
     state.runsById = new Map(state.runs.map(r => [r.id, r]));
 
     el('pill-dataset').textContent = `${state.runs.length} Wind-Tunnel Runs · ${state.parts.length - 1} Mods`;
-    populateDropdowns();
+    const defRun = pickDefaultStockRun();
+    if (defRun) {
+      state.activeRunId = defRun.id;
+      state.wbRunId = defRun.id;
+    }
     renderFacetConfigurator();
     renderPinTrayAndCompare();
     renderWinnersTab();
-    if (el('res-run-select')?.value) selectResultRun(el('res-run-select').value);
+    if (state.activeRunId) selectResultRun(state.activeRunId);
   } catch (err) {
     el('pill-dataset').textContent = 'Dataset load error';
     el('facet-match-banner').innerHTML = `<div class="facet-match-banner subset"><div class="facet-match-title">Failed to load CFD dataset: ${err.message}</div></div>`;

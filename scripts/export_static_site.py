@@ -435,42 +435,74 @@ def main() -> None:
             results_by_id[res["id"]] = res
             print(f"  [{i:2d}/{len(runs)}] {res['id']} — {len(res['available_slices'])} slices, 3D={res['has_3d']}, streamers={res['has_streamlines']}, audio={len(res['audio_files'])}")
 
-    manifest_runs = []
+    index_runs = []
     for r in runs:
         ex = results_by_id[r["id"]]
-        manifest_runs.append({
-            "id": r["id"],
-            "name": r["name"],
+        rid = r["id"]
+        slim_m = slim_metrics_for_static(r.get("metrics") or {}, rid, ex["audio_files"])
+        ac = slim_m.get("acoustics") or {}
+        # Per-run lazy detail.json (fetched on demand only when inspecting a build or comparing components/acoustics)
+        detail_payload = {
+            "id": rid,
+            "part_breakdown": slim_m.get("part_breakdown") or [],
+            "slices": ex["available_slices"],
+            "audio": ex["audio_files"],
+            "acoustics": ac,
+        }
+        detail_path = out_dir / "data" / "runs" / rid / "detail.json"
+        detail_path.parent.mkdir(parents=True, exist_ok=True)
+        detail_path.write_text(json.dumps(detail_payload, separators=(",", ":")), encoding="utf-8")
+
+        # Ultra-compact index record (~150 bytes/run -> scales cleanly to 3,000–10,000+ builds!)
+        core_m = {
+            k: slim_m[k]
+            for k in (
+                "cd", "cda_m2", "cda_ft2", "drag_n", "drag_lbf", "lift_n", "cl", "cs",
+                "ref_area_m2", "aero_power_hp", "aero_power_kw", "aero_gal_per_100mi",
+                "cell_count", "rotating_wheels", "yaw_deg",
+            )
+            if k in slim_m and slim_m[k] is not None
+        }
+        core_m["acoustics"] = {
+            "available": bool(ac.get("available")),
+            "max_oaspl_dba": ac.get("max_oaspl_dba"),
+            "broadband_roof_peak_db": ac.get("broadband_roof_peak_db"),
+            "top_whistle": ac.get("top_whistle"),
+        }
+        preview_img = (
+            ex["available_slices"].get("surface_cp")
+            or ex["available_slices"].get("y3_centerline_u_mag")
+            or ""
+        )
+        index_runs.append({
+            "id": rid,
             "preset": r["preset"],
             "status": "completed",
             "part_ids": r.get("part_ids") or [],
             "config": r.get("config") or {},
-            "metrics": slim_metrics_for_static(r.get("metrics") or {}, r["id"], ex["audio_files"]),
-            "slices": ex["available_slices"],
-            "audio": ex["audio_files"],
+            "metrics": core_m,
+            "preview_img": preview_img,
             "has_3d": ex["has_3d"],
             "has_streamlines": ex["has_streamlines"],
-            "solution_hunter": ex["solution_hunter"],
-            "diagnostics_meta": ex["diagnostics_meta"],
             "created_at": r.get("created_at"),
         })
 
-    manifest = {
-        "schema_version": 1,
+    index_doc = {
+        "schema_version": 2,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "vehicle_defaults": BASE_VEHICLE_DEFAULTS,
         "parts": manifest_parts,
-        "runs": manifest_runs,
+        "runs": index_runs,
     }
     data_dir = out_dir / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    manifest_path = data_dir / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
+    index_path = data_dir / "index.json"
+    index_path.write_text(json.dumps(index_doc, separators=(",", ":")), encoding="utf-8")
 
     # Compute total bundle size
     total_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
     print(f"\nExport complete in {time.time() - t0:.1f}s!")
-    print(f"  Manifest: {manifest_path.stat().st_size / 1024:.1f} KB ({len(manifest_runs)} runs, {len(manifest_parts)} parts)")
+    print(f"  Lightweight index.json: {index_path.stat().st_size / 1024:.1f} KB ({len(index_runs)} runs, {len(manifest_parts)} parts)")
     print(f"  Total static bundle size: {total_bytes / (1024 * 1024):.2f} MB")
 
 
