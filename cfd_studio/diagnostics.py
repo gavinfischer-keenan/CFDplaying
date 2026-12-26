@@ -640,47 +640,143 @@ def compute_surface_drag_density_pa(tri_pv) -> np.ndarray:
     return raw_dx
 
 
+def _part_specific_guidance(part_name: str, subzone: str) -> str:
+    """Return genuinely tailored aerodynamic guidance for the actual mounted accessory."""
+    n = part_name.lower()
+    if "sunroof" in n or "moonroof" in n:
+        return "Acrylic visor sits directly in accelerated windshield-to-roof transition flow — check Detailed 2x / side-view Cp slices to see whether it trips separation or reattaches smoothly downstream."
+    if "hood" in n or "bug" in n:
+        return "Upright hood deflector kicks boundary-layer air upward into a detached bubble (deflects bugs, but adds ~0.5–0.9 MPG pressure drag at 70 mph)."
+    if "tonneau" in n:
+        return "Hard tonneau cover seals the pickup bed vortex cleanly — residual drag here is minor hinge-gap or tailgate-lip separation."
+    if "fiberglass" in n or "are" in n or "leer" in n:
+        return "Smooth cab-height topper streamlines bed flow — high drag density at the rear corner/trailing edge is normal base-wake suction; a subtle rear lip spoiler or tighter cab-to-cap seal can trim it further."
+    if "milesrunner" in n or "flated" in n:
+        return "Rounded inflatable drop-stitch shell transitions airflow smoothly over the bed — hotspot marks local shoulder/rear-corner wake separation or cab-gap transition."
+    if "wildtop" in n:
+        return "Exposed external overhead rack bars and sharp canvas corners sit in fast roof-level air — smoothing the leading rack bar or running closed sides vs. Safari Mode significantly shifts this wake."
+    if "gaia" in n or "camper" in n:
+        return "Cab-over camper nose & side shoulders create high-altitude stagnation and wake — check the cab-to-camper roof gap and keep leading edges smoothly faired."
+    if "wedge rtt" in n:
+        return "Clamshell wedge RTT drag depends strongly on height above the cab — tucking the tent low behind the cab (12.5\" rack) cuts drag dramatically vs. mounting cab-over (24.5\")."
+    if "soft-shell" in n or "softshell" in n:
+        return "Tall boxy soft-shell RTT + top ladder creates strong bluff-body separation — lowering the mounting rack or switching to a slim aluminum wedge cuts ~2–3 MPG at 70 mph."
+    if "trukd" in n or "vantech" in n:
+        return "Bare bed-rack crossbars and tall uprights slice directly through the cab-to-bed shear layer — capping open holes, fairing the bars, or mounting a low wedge tent/tonneau cuts vortex drag."
+    if "cleaver" in n or "roof rack" in n:
+        return "Roof rack leading fairing, side rails, and open T-slots sit in the fastest airflow on the truck — sealing open T-slots and the fairing-to-roof gap cuts both drag and high-pitched whistling."
+    if "crossbar" in n or "roof rail" in n:
+        return "Factory aero crossbars sit cleanly in roof flow — remove crossbars when unused or keep channels capped to minimize whistle and minor drag."
+    if "basket" in n:
+        return "Open tubular roof basket creates heavy bluff-body turbulence and loud roof wind roar even when empty — remove when not hauling gear or move cargo to a rear hitch carrier."
+    if "grandtour" in n or "cargo box" in n:
+        return "Streamlined roof box nose / tail interaction with upstream rack fairing — sliding the box slightly fore/aft or sealing the fairing gap helps guide airflow smoothly over the lid."
+    if "awning" in n:
+        return "Blunt rectangular awning front face creates strong side-roof separation — adding a tapered nose cone or tucking behind upstream shelter cuts drag significantly."
+    if "water tank" in n:
+        return "High-mounted water tank sits in upper-side shear flow — test straight vs. angled alignment or lower bed mounting to reduce both drag and CG height."
+    if "ditch light" in n:
+        return "Square LED pods sit right in the fastest accelerating A-pillar / windshield-corner airflow — compact flush/low-profile pods or hood-tucked mounts trim this wake."
+    if "bull bar" in n:
+        return "Tubular front bull bar & skid plate sit directly in freestream stagnation — keep tube profile tight to the grille to avoid disturbing front bumper air curtains."
+    if "bike" in n:
+        return "Mountain bike tires and wide handlebars poke outside the tailgate wake into fast side airflow — turning/lowering bars or tucking bikes tighter reduces rear drag."
+    if "hitch cargo" in n:
+        return "Hitch cargo carrier sits inside the tailgate's low-pressure wake (minimal highway drag penalty vs. roof baskets) — keep tall totes below tailgate height for cleanest flow."
+    if "rain guard" in n or "vent visor" in n:
+        return "Window vent visors sit in the A-pillar and mirror shear layer — low-profile in-channel designs keep side-window wind noise and drag minimal."
+    if "mud flap" in n or "splash guard" in n:
+        return "Wheel-arch mud flaps catch lower tire-spray airflow while partially shielding rear tire wake — net drag impact is small."
+    if "nerf" in n or "step" in n:
+        return "Round rocker side steps sit in lower-body shear and front-wheel wake — compare with vs. without steps in Multi-Compare."
+    if "extender" in n:
+        return "Bed extender tubes disrupt open-bed recirculation — stowed inside acts like a gentle rear-bed baffle."
+    return f"High local pressure drag on {part_name} ({subzone}) — inspect adjacent Side & Top-Down slices in 3D to see local separation and wake."
+
+
 def _classify_zone(pos: list[float], meta: dict[str, Any]) -> tuple[str, str]:
-    """Map a 3D (x, y, z) coordinate on the Ridgeline to a human-readable zone + general aerodynamic guidance."""
+    """Map a 3D (x, y, z) hotspot coordinate accurately to the ACTUAL mounted part or Base Ridgeline body zone."""
     x, y, z = pos
-    if z > 1.72 and x < 2.55:
+    side_tag = "Driver Side" if y < -0.18 else ("Passenger Side" if y > 0.18 else "Center")
+
+    # 1. Check all actually mounted MOD parts in this run's case_meta.json first!
+    best_mod = None
+    best_dist = 0.11  # within 11 cm of a mounted mod part's bounding box
+    for p in (meta.get("parts") or []):
+        if p.get("role") != "mod":
+            continue
+        b0 = p.get("bounds_min")
+        b1 = p.get("bounds_max")
+        if not b0 or not b1:
+            continue
+        # Signed distance to part's 3D AABB (0 if inside)
+        dx = max(b0[0] - x, 0.0, x - b1[0])
+        dy = max(b0[1] - y, 0.0, y - b1[1])
+        dz = max(b0[2] - z, 0.0, z - b1[2])
+        dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if dist < best_dist:
+            best_dist = dist
+            best_mod = p
+
+    if best_mod is not None:
+        b0 = best_mod["bounds_min"]
+        b1 = best_mod["bounds_max"]
+        span_x = max(b1[0] - b0[0], 0.05)
+        fx = (x - b0[0]) / span_x
+        if fx < 0.28:
+            subzone = "Leading Edge / Front"
+        elif fx > 0.72:
+            subzone = "Trailing Edge / Rear"
+        else:
+            subzone = "Mid / Side Section"
+        pname = best_mod["name"]
+        label = f"{pname} — {subzone} ({side_tag})"
+        return label, _part_specific_guidance(pname, subzone)
+
+    # 2. Otherwise accurately classify the Base Honda Ridgeline body/wheel zone!
+    if x < 0.75:
         return (
-            "Front Roof Fairing & Cargo Box Nose",
-            "High stagnation and flow separation at the rack leading edge / cargo box nose — shaping a smooth swept fairing or sealing the fairing-to-roof gap helps guide air cleanly over and around the box.",
+            f"Base Truck — Front Bumper / Grille ({side_tag})",
+            "Baseline OEM front stagnation pressure on the Ridgeline nose (not caused by aftermarket add-ons).",
         )
-    if z > 1.87 and y > 0.65 and x > 2.8:
+    if 0.55 <= x <= 1.48 and abs(y) > 0.68 and z < 0.88:
         return (
-            "Passenger-Side 78in Awning Nose / Wake",
-            "Blunt rectangular awning front face creates strong leading-edge separation — adding a tapered rounded nose fairing or tucking it behind upstream shelter cuts drag significantly.",
+            f"Base Truck — Front Wheel Arch & Tire Wake ({side_tag})",
+            "Front wheel-well separation and tire-shoulder wake — wider tires or lift kits directly amplify drag in this zone.",
         )
-    if z > 1.87 and y < -0.45 and x > 3.7:
+    if 1.35 <= x <= 2.15 and abs(y) > 0.72 and 1.05 <= z <= 1.65:
         return (
-            "Driver-Side 5-Gal Hot Water Tank Zone",
-            "Flow transition past the driver-side water tank — compare straight vs. angled mounting and inspect top-down velocity slices to see how it aligns with the cab/box wake.",
+            f"Base Truck — Side Mirror & A-Pillar Wake ({side_tag})",
+            "High-speed airflow wrapping around the A-pillar and OEM side mirror housing — a primary baseline source of cabin wind noise.",
         )
-    if 1.25 <= z <= 1.88 and x > 3.6 and abs(y) > 0.55:
+    if 1.45 <= x <= 2.45 and z >= 1.62:
         return (
-            "Vantech Round Bed Rack Uprights & Crossbars",
-            "Round vertical tubes and open adjustment holes shed strong wake vortices and wind noise — streamlining the uprights into teardrop/oval profiles and capping open holes cuts cylinder drag and whistling.",
+            f"Base Truck — Windshield Header / Front Roof ({side_tag})",
+            "Fast flow acceleration over the top of the windshield onto the cab roof — any roof fairing or visor sits directly in this peak-velocity zone.",
         )
-    if z < 0.50 and 1.2 < x < 3.6 and abs(y) > 0.70:
+    if 2.45 < x <= 3.60 and z >= 1.62:
         return (
-            "Lower Rocker & Side Step / Nerf Bars",
-            "Round 3in tubes sit in fast rocker shear flow — compare with vs. without nerf bars or inspect the Underbody & Bumper/Hubs streamers to see wheel-wake interaction.",
+            f"Base Truck — Cab Roof / Rear Drop-Off ({side_tag})",
+            "Roof boundary layer separating off the rear cab edge into the bed/topper gap.",
         )
-    if x < 0.85:
+    if 3.65 <= x <= 4.60 and abs(y) > 0.68 and z < 0.88:
         return (
-            "Front Bumper / Grille Stagnation",
-            "Normal OEM front stagnation (baseline vehicle frontal pressure — not caused by roof/bed add-ons).",
+            f"Base Truck — Rear Wheel Arch & Tire Wake ({side_tag})",
+            "Rear tire and wheel-arch turbulence along the quarter panel.",
         )
-    if x > 3.6 and z <= 1.72:
+    if x > 3.55 and z >= 1.10:
         return (
-            "Open Pickup Bed Vortex & Tailgate Wake",
-            "Strong swirling recirculation behind the cab window — a tonneau cover, bed-gap deflector, or downward-angled rear crossbar flow can shrink this low-pressure wake.",
+            f"Base Truck — Bed / Tailgate Wake ({side_tag})",
+            "Recirculation behind the cab and over the tailgate — adding a hard tonneau cover or smooth cab-height topper dramatically reduces this wake.",
+        )
+    if z < 0.52:
+        return (
+            f"Base Truck — Lower Rocker / Underbody Shear ({side_tag})",
+            "Underbody and lower-rocker airflow — suspension lifts expose more underbody area here.",
         )
     return (
-        "Cab Roof / Side Mirror / A-Pillar Wake",
-        "High-speed acceleration over A-pillars & rack side rails — sealing open rack T-slots and under-rail side gaps cuts turbulent wake and high-frequency wind roar.",
+        f"Base Truck — Side Body / Door Shear ({side_tag})",
+        "Baseline vehicle side-body flow transition — inspect adjacent Side & Top-Down slices in 3D.",
     )
 
 
@@ -700,8 +796,21 @@ def build_solution_hunter_report(case_dir: Path, meta: dict[str, Any], surf_vtk:
             dx_pa = compute_surface_drag_density_pa(tri)
             pts = np.asarray(tri.points, dtype=np.float64)
 
-            # Focus Solution Hunter on MOD / Upper / Rocker zones first (skip OEM front grille x < 0.55)
-            mod_mask = (pts[:, 0] > 0.65) & ((pts[:, 2] > 1.32) | (pts[:, 2] < 0.42))
+            # Focus Solution Hunter on all mounted MOD parts (anywhere on truck!) + upper/rear/lower body (skip OEM front grille x<0.65 unless a front mod is mounted there)
+            mod_mask = (pts[:, 0] > 0.65) & ((pts[:, 2] > 1.25) | (pts[:, 2] < 0.45) | (pts[:, 0] > 4.85))
+            for p in (meta.get("parts") or []):
+                if p.get("role") != "mod":
+                    continue
+                b0, b1 = p.get("bounds_min"), p.get("bounds_max")
+                if b0 and b1:
+                    pad = 0.08
+                    in_mod = (
+                        (pts[:, 0] >= b0[0] - pad) & (pts[:, 0] <= b1[0] + pad)
+                        & (pts[:, 1] >= b0[1] - pad) & (pts[:, 1] <= b1[1] + pad)
+                        & (pts[:, 2] >= b0[2] - pad) & (pts[:, 2] <= b1[2] + pad)
+                    )
+                    mod_mask |= in_mod
+
             cand_idx = np.where(mod_mask)[0]
             if len(cand_idx) > 20:
                 order = cand_idx[np.argsort(dx_pa[cand_idx])[::-1]]
@@ -711,8 +820,10 @@ def build_solution_hunter_report(case_dir: Path, meta: dict[str, Any], surf_vtk:
                     val = float(dx_pa[idx])
                     if val < 40.0:
                         break
-                    # Non-maximum suppression: keep hotspots at least 0.75m apart so each points to a distinct feature
-                    if any(np.linalg.norm(pt - prev) < 0.75 for prev in picked):
+                    # Non-maximum suppression: keep hotspots >= 0.70m apart AND skip exact L/R symmetric twins so all 5 cards show distinct features!
+                    if any(np.linalg.norm(pt - prev) < 0.70 for prev in picked):
+                        continue
+                    if any(abs(pt[0] - prev[0]) < 0.25 and abs(pt[2] - prev[2]) < 0.25 and abs(pt[1] + prev[1]) < 0.25 for prev in picked):
                         continue
                     picked.append(pt)
                     zone, rec = _classify_zone(pt.tolist(), meta)
@@ -729,7 +840,7 @@ def build_solution_hunter_report(case_dir: Path, meta: dict[str, Any], surf_vtk:
                     if len(hotspots) >= 5:
                         break
 
-        # Add top broadband noise hotspot from centerline_y0 or truck_surface k/omega
+        # Add top broadband noise hotspot from truck_surface k/omega
         if "k" in tri.point_data and "omega" in tri.point_data:
             lw = compute_proudman_acoustic_power_db(
                 np.asarray(tri.point_data["k"], dtype=np.float64),
