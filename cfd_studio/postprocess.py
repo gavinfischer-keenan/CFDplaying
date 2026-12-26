@@ -55,7 +55,7 @@ def parse_force_coeffs(case_dir: Path) -> dict[str, Any]:
                 continue
             if s.startswith("#"):
                 if "Cd" in s and "Cl" in s:
-                    header_cols = re.sub(r"[#()]", " ", s).split()
+                    header_cols = s.lstrip("#").split()
                 continue
             vals = s.replace("(", " ").replace(")", " ").split()
             try:

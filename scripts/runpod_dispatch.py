@@ -627,7 +627,7 @@ if p_pp.returncode != 0:
     tar_cmd = (
         f"cd {case_dir} && tar -czf /tmp/out_{rid}.tar.gz "
         "$(ls -d case_meta.json metrics.json diagnostics_meta.json solution_hunter.json streamlines_3d.json telemetry.json "
-        "renders postProcessing/cuttingPlanes postProcessing/multiSlices postProcessing/wakeBalloon 2>/dev/null)"
+        "renders postProcessing/forceCoeffs_total postProcessing/forces_* postProcessing/cuttingPlanes postProcessing/multiSlices postProcessing/wakeBalloon 2>/dev/null)"
     )
     ssh_pod(ip, port, tar_cmd)
     local_out = Path(tempfile.gettempdir()) / f"truckcfd_out_{rid}.tar.gz"
