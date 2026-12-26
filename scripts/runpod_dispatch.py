@@ -307,12 +307,37 @@ def terminate_pod(api_key: str, pod_id: str) -> None:
 def ssh_pod(ip: str, port: int, cmd: str, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            "ssh", *_SSH_IDENTITY, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+            "ssh", *_SSH_IDENTITY, "-n", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
             "-o", "UserKnownHostsFile=/dev/null", "-o", "ServerAliveInterval=30",
             "-p", str(port), f"root@{ip}", cmd,
         ],
+        stdin=subprocess.DEVNULL,
         check=check,
     )
+
+
+_LIB_TAR_LOCK = threading.Lock()
+_LIB_TAR_LOCAL: Path | None = None
+
+
+def _ensure_local_library_tarball() -> Path:
+    global _LIB_TAR_LOCAL
+    with _LIB_TAR_LOCK:
+        if _LIB_TAR_LOCAL and _LIB_TAR_LOCAL.is_file():
+            return _LIB_TAR_LOCAL
+        tmp_path = Path(tempfile.gettempdir()) / f"truckcfd_library_{os.getpid()}.tar.gz"
+        print("[runpod] Packaging /srv/cfd/library on cfd-compute (one-time)...", flush=True)
+        subprocess.run(
+            ["ssh", "-n", "-o", "BatchMode=yes", "cfd-compute", "tar -C /srv/cfd -czf /tmp/truckcfd_library.tar.gz library"],
+            stdin=subprocess.DEVNULL, check=True,
+        )
+        subprocess.run(
+            ["scp", "-o", "BatchMode=yes", "cfd-compute:/tmp/truckcfd_library.tar.gz", str(tmp_path)],
+            stdin=subprocess.DEVNULL, check=True,
+        )
+        _LIB_TAR_LOCAL = tmp_path
+        print(f"[runpod] Cached STL library tarball locally ({tmp_path.stat().st_size / 1e6:.1f} MB)", flush=True)
+        return tmp_path
 
 
 def bootstrap_pod_worker(ip: str, port: int) -> None:
@@ -320,31 +345,35 @@ def bootstrap_pod_worker(ip: str, port: int) -> None:
     ssh_pod(
         ip, port,
         "mkdir -p /opt/cfd-studio /srv/cfd/library /srv/cfd/cases && "
-        "python3 -m venv /opt/cfd-studio/.venv && "
-        "/opt/cfd-studio/.venv/bin/pip install -q --upgrade pip && "
-        "/opt/cfd-studio/.venv/bin/pip install -q numpy scipy matplotlib pyvista trimesh pillow vtk",
+        "if /opt/cfd-studio/.venv/bin/python -c 'import pyvista, trimesh, scipy, vtk' >/dev/null 2>&1; then "
+        "  echo VENV_ALREADY_READY; "
+        "else "
+        "  python3 -m venv /opt/cfd-studio/.venv && "
+        "  /opt/cfd-studio/.venv/bin/pip install -q --upgrade pip && "
+        "  /opt/cfd-studio/.venv/bin/pip install -q numpy scipy matplotlib pyvista trimesh pillow vtk; "
+        "fi",
     )
     subprocess.run(
         [
-            "scp", *_SSH_IDENTITY, "-r", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-            "-P", str(port), str(REPO_ROOT / "cfd_studio"), f"root@{ip}:/opt/cfd-studio/",
+            "scp", *_SSH_IDENTITY, "-r", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null", "-P", str(port),
+            str(REPO_ROOT / "cfd_studio"), f"root@{ip}:/opt/cfd-studio/",
         ],
-        check=True,
+        stdin=subprocess.DEVNULL, check=True,
     )
-    p_src = subprocess.Popen(["ssh", "-o", "BatchMode=yes", "cfd-compute", "tar -C /srv/cfd -czf - library"], stdout=subprocess.PIPE)
-    p_dst = subprocess.Popen(
+    lib_tar = _ensure_local_library_tarball()
+    subprocess.run(
         [
-            "ssh", *_SSH_IDENTITY, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-            "-p", str(port), f"root@{ip}", "tar -C /srv/cfd -xzf -",
+            "scp", *_SSH_IDENTITY, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null", "-P", str(port),
+            str(lib_tar), f"root@{ip}:/tmp/truckcfd_library.tar.gz",
         ],
-        stdin=p_src.stdout,
+        stdin=subprocess.DEVNULL, check=True,
     )
-    assert p_src.stdout is not None
-    p_src.stdout.close()
-    rc_dst = p_dst.wait()
-    rc_src = p_src.wait()
-    if rc_src != 0 or rc_dst != 0:
-        raise RuntimeError(f"Library sync to {ip} failed (src={rc_src}, dst={rc_dst})")
+    ssh_pod(
+        ip, port,
+        "tar -C /srv/cfd -xzf /tmp/truckcfd_library.tar.gz && rm -f /tmp/truckcfd_library.tar.gz && chmod -R a+rX /opt/cfd-studio/cfd_studio",
+    )
     print(f"[worker {ip}] Bootstrap complete — ready to solve!", flush=True)
 
 
@@ -547,24 +576,38 @@ print("JOB_COMPLETE_OK", {rid!r}, "Cd=", metrics.get("cd"), "Fd=", metrics.get("
     b64 = base64.b64encode(remote_runner.encode("utf-8")).decode("ascii")
     ssh_pod(ip, port, f"xvfb-run -a /opt/cfd-studio/.venv/bin/python -c \"import base64; exec(base64.b64decode('{b64}').decode())\"")
 
-    # Stream compact finished results back to cfd-compute (exclude giant processor* and polyMesh!)
-    print(f"[{worker_label} {ip}] Streaming finished artifacts for {rid} -> cfd-compute:{case_dir}...", flush=True)
+    # Stream compact finished results back to cfd-compute via temp tarball (avoids Windows SSH pipe hangs!)
+    print(f"[{worker_label} {ip}] Packaging & transferring finished artifacts for {rid} -> cfd-compute:{case_dir}...", flush=True)
     tar_cmd = (
-        f"cd {case_dir} && tar -czf - "
+        f"cd {case_dir} && tar -czf /tmp/out_{rid}.tar.gz "
         "$(ls -d case_meta.json metrics.json diagnostics_meta.json solution_hunter.json streamlines_3d.json telemetry.json "
         "renders postProcessing/cuttingPlanes postProcessing/multiSlices postProcessing/wakeBalloon 2>/dev/null)"
     )
-    p_src = subprocess.Popen(
-        ["ssh", *_SSH_IDENTITY, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-p", str(port), f"root@{ip}", tar_cmd],
-        stdout=subprocess.PIPE,
-    )
-    p_dst = subprocess.Popen(["ssh", "-o", "BatchMode=yes", "cfd-compute", f"mkdir -p {case_dir} && tar -C {case_dir} -xzf -"], stdin=p_src.stdout)
-    assert p_src.stdout is not None
-    p_src.stdout.close()
-    rc_dst = p_dst.wait()
-    rc_src = p_src.wait()
-    if rc_src != 0 or rc_dst != 0:
-        raise RuntimeError(f"Artifact sync back to cfd-compute failed (src={rc_src}, dst={rc_dst})")
+    ssh_pod(ip, port, tar_cmd)
+    local_out = Path(tempfile.gettempdir()) / f"truckcfd_out_{rid}.tar.gz"
+    try:
+        subprocess.run(
+            [
+                "scp", *_SSH_IDENTITY, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+                "-o", "UserKnownHostsFile=/dev/null", "-P", str(port),
+                f"root@{ip}:/tmp/out_{rid}.tar.gz", str(local_out),
+            ],
+            stdin=subprocess.DEVNULL, check=True,
+        )
+        subprocess.run(
+            ["scp", "-o", "BatchMode=yes", str(local_out), f"cfd-compute:/tmp/out_{rid}.tar.gz"],
+            stdin=subprocess.DEVNULL, check=True,
+        )
+        subprocess.run(
+            [
+                "ssh", "-n", "-o", "BatchMode=yes", "cfd-compute",
+                f"mkdir -p {case_dir} && tar -C {case_dir} -xzf /tmp/out_{rid}.tar.gz && rm -f /tmp/out_{rid}.tar.gz",
+            ],
+            stdin=subprocess.DEVNULL, check=True,
+        )
+    finally:
+        if local_out.exists():
+            local_out.unlink(missing_ok=True)
 
     # Mark completed in cfd-compute SQLite!
     mark_py = f"""
@@ -582,7 +625,7 @@ conn.commit()
 print('IMPORTED_TO_DB:', {rid!r}, 'Cd=', metrics.get('cd'), 'Fd=', metrics.get('drag_n'))
 """
     subprocess.run(["ssh", "-o", "BatchMode=yes", "cfd-compute", "/opt/cfd-studio/.venv/bin/python -"], input=mark_py, text=True, check=True)
-    ssh_pod(ip, port, f"rm -rf {case_dir} /tmp/job_{rid}.json", check=False)
+    ssh_pod(ip, port, f"rm -rf {case_dir} /tmp/job_{rid}.json /tmp/out_{rid}.tar.gz", check=False)
     print(f"[{worker_label} {ip}] Finished & imported {rid} in {(time.time() - t0)/60:.1f} min!", flush=True)
 
 
@@ -618,6 +661,7 @@ def main() -> None:
     parser.add_argument("--vcpus", type=int, default=32, help="vCPUs per CPU pod (default 32)")
     parser.add_argument("--max-hours", type=float, default=11.0, help="RunPod-side stopAt safety cap in hours")
     parser.add_argument("--include-ultimate", action="store_true", help="Also let RunPod pods claim ULTIMATE jobs")
+    parser.add_argument("--reuse-existing", action="store_true", help="Attach to already-running truckcfd-cpu-* pods before creating new ones")
     args = parser.parse_args()
 
     api_key = _get_api_key(args.api_key, args.api_key_file)
@@ -635,7 +679,13 @@ def main() -> None:
     _SSH_IDENTITY[:] = ["-i", privkey]
     pod_ids: list[str] = []
     try:
-        for i in range(args.pods):
+        if args.reuse_existing:
+            _, existing = list_all_pods_gql(api_key)
+            for p in existing:
+                if str(p.get("name") or "").startswith(POD_NAME_PREFIX) and p.get("desiredStatus") == "RUNNING":
+                    pod_ids.append(p["id"])
+                    print(f"[runpod] Reusing existing pod {p['id']} ({p['name']}, vcpu={p['vcpuCount']})", flush=True)
+        for i in range(len(pod_ids), args.pods):
             pod = create_cpu_pod(
                 api_key,
                 f"{POD_NAME_PREFIX}{i+1}",
