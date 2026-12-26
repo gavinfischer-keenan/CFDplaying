@@ -1637,3 +1637,84 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
   background: #0f1625;
   border-top: 1px solid var(--border);
 }
+
+/* Live Configurator Hero Stage (Visual Truck Preview + KPIs + Direct 3D Launch) */
+.config-stage-card {
+  display: grid;
+  grid-template-columns: 380px minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.11), rgba(15, 23, 42, 0.96));
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 12px;
+  padding: 14px;
+  margin-bottom: 14px;
+}
+@media (max-width: 980px) { .config-stage-card { grid-template-columns: 1fr; } }
+
+.config-stage-preview {
+  position: relative;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: #090d16;
+  cursor: pointer;
+  min-height: 195px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.config-stage-preview img {
+  width: 100%;
+  height: 100%;
+  max-height: 230px;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+.config-stage-preview:hover img { transform: scale(1.02); opacity: 0.92; }
+.config-stage-3d-btn {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(14, 165, 233, 0.95);
+  color: #06131f;
+  border: none;
+  border-radius: 999px;
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+}
+.config-stage-3d-btn:hover { background: #7dd3fc; }
+
+.config-stage-info {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+.config-stage-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 640px) { .config-stage-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.config-mini-kpi {
+  background: rgba(9, 13, 22, 0.78);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.config-mini-kpi .lbl { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.3px; color: var(--muted); font-weight: 700; }
+.config-mini-kpi .val { font-size: 16.5px; font-weight: 800; color: #f8fafc; margin-top: 2px; }
+.config-mini-kpi .sub { font-size: 11px; color: #94a3b8; margin-top: 2px; }
+.config-stage-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}

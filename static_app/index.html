@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Ridgeline Wind Tunnel Explorer — TripoFisch CFD Lab</title>
-  <link rel="stylesheet" href="./styles.css?v=4" />
+  <link rel="stylesheet" href="./styles.css?v=6" />
   <script src="./vendor/plotly-2.35.2.min.js"></script>
 </head>
 <body>
@@ -32,46 +32,48 @@
   </header>
 
   <main class="main-container">
-    <!-- TAB 1: FACETED BUILD CONFIGURATOR & MULTI-COMPARE -->
+    <!-- TAB 1: INTERACTIVE BUILD CONFIGURATOR -->
     <section class="tab-panel active" id="tab-compare">
+      <!-- Live Selected Build Preview Stage (Updates Instantly on Every Click!) -->
+      <div id="facet-match-banner"></div>
+
+      <!-- 6 Grouped Option Columns -->
       <div class="card">
         <div class="facet-topbar">
           <div>
-            <h3 style="margin:0;">1. Interactive Build Configurator (Column Selector)</h3>
-            <div class="hint" style="margin-top:2px;">Start from the Stock Honda Ridgeline · Click accessories or lift/tires to filter compatible wind-tunnel builds · Unclick any option to restore all choices</div>
+            <h3 style="margin:0;">Configure Your Ridgeline</h3>
+            <div class="hint" style="margin-top:2px;">Click any accessory or lift/tire option below · Grayed-out options weren't tested with your current picks · Click a selected option again to remove it</div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <div class="facet-tier-pills" id="facet-tier-pills">
-              <button type="button" class="facet-tier-btn active" data-tier="all">All Tiers</button>
+              <button type="button" class="facet-tier-btn active" data-tier="all">All Mesh Tiers</button>
               <button type="button" class="facet-tier-btn" data-tier="quick_aero">Quick Aero</button>
               <button type="button" class="facet-tier-btn" data-tier="eng_aero">Detailed 2x</button>
               <button type="button" class="facet-tier-btn" data-tier="ultimate">ULTIMATE</button>
             </div>
-            <button type="button" class="btn-xs" id="btn-facet-reset">Reset to Base Truck</button>
+            <button type="button" class="btn-xs" id="btn-facet-reset">Reset to Stock</button>
           </div>
         </div>
 
         <div id="facet-active-strip" class="facet-active-strip"></div>
-        <div id="facet-match-banner"></div>
         <div id="facet-columns-grid" class="facet-columns-grid"></div>
       </div>
 
-      <div class="card">
+      <!-- Side-by-Side Comparison Section — COMPLETELY HIDDEN until you click "+ Add to Compare" -->
+      <div class="card hidden" id="compare-section-card">
         <div class="card-header">
           <div>
-            <h3 style="margin:0;">2. Your Pinned Comparisons <span id="pin-count-badge" class="badge badge-cyan" style="margin-left:6px;">0 Pinned</span></h3>
-            <div class="hint" style="margin-top:2px;">Click <strong>+ Pin to Compare</strong> in Section 1 above to add builds here and compare them side by side (nothing is pre-loaded)</div>
+            <h3 style="margin:0;">Side-by-Side Comparison <span id="pin-count-badge" class="badge badge-cyan" style="margin-left:6px;">0 Builds</span></h3>
+            <div class="hint" style="margin-top:2px;">Comparing only the builds you added from the configurator above</div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <span class="hint">Deltas vs. Stock Ridgeline (tier-matched)</span>
             <label class="v3d-inline">
-              <span>Reference Baseline:</span>
-              <select id="multi-ref-run"></select>
+              <span>Stock Hwy MPG:</span>
+              <input type="number" id="multi-ref-mpg" value="21.0" step="0.5" min="8" max="60" style="width:68px;" />
             </label>
-            <label class="v3d-inline">
-              <span>Ref Hwy MPG:</span>
-              <input type="number" id="multi-ref-mpg" value="21.0" step="0.5" min="8" max="60" style="width:72px;" />
-            </label>
-            <button type="button" class="btn-xs" id="btn-pin-clear">Clear Tray</button>
+            <button type="button" class="btn-xs" id="btn-pin-add-stock">+ Include Stock Truck</button>
+            <button type="button" class="btn-xs" id="btn-pin-clear">Clear Compare</button>
           </div>
         </div>
         <div id="pin-tray" class="pin-tray"></div>
@@ -87,7 +89,7 @@
           </div>
           <div id="multi-slices-card" class="hidden" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
             <div class="card-header" style="margin-bottom:8px;">
-              <h3 style="margin:0;font-size:14px;">Side-by-Side Flow &amp; Noise Slices (Pinned Builds)</h3>
+              <h3 style="margin:0;font-size:14px;">Side-by-Side Flow &amp; Noise Slices</h3>
               <label class="v3d-inline">
                 <span>Slice View:</span>
                 <select id="multi-slice-type">
@@ -472,6 +474,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=5"></script>
+  <script type="module" src="./app.js?v=6"></script>
 </body>
 </html>
