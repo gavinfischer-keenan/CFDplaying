@@ -67,10 +67,28 @@ const state = {
   lbSlice: { active: false, runId: null, group: 'y', key: 'y3_centerline', field: 'u_mag' },
   // Lazy per-run detail cache (scales to 3,000+ runs!)
   detailCache: new Map(),
+  // Gate Tabs 3 & 4 until user actively configures/selects a build in Tab 1 or Tab 2
+  buildChosen: false,
   // W&B
   wbRunId: null,
   wbWeightOverrides: {},
 };
+
+function unlockBuildTabs(runId = null) {
+  state.buildChosen = true;
+  if (runId) {
+    state.activeRunId = runId;
+    state.wbRunId = runId;
+  }
+  for (const id of ['nav-tab-results', 'nav-tab-stability']) {
+    const b = el(id);
+    if (b) {
+      b.disabled = false;
+      b.classList.remove('tab-locked');
+      b.removeAttribute('title');
+    }
+  }
+}
 
 async function ensureRunDetail(runId) {
   const run = state.runsById.get(runId);
@@ -119,6 +137,7 @@ const v3d = {
 };
 
 function switchTab(tabName) {
+  if ((tabName === 'results' || tabName === 'stability') && !state.buildChosen) return;
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${tabName}`));
   if (tabName === 'results' && state.activeRunId) selectResultRun(state.activeRunId);
@@ -287,10 +306,14 @@ function renderFacetConfigurator() {
         renderFacetConfigurator();
       });
     });
-    const launch3D = () => open3DViewer(activeRec.id, activeRec.title);
+    const launch3D = () => {
+      unlockBuildTabs(activeRec.id);
+      open3DViewer(activeRec.id, activeRec.title);
+    };
     el('btn-stage-preview-3d')?.addEventListener('click', launch3D);
     el('btn-facet-3d-direct')?.addEventListener('click', launch3D);
     el('btn-facet-pin-exact')?.addEventListener('click', () => {
+      unlockBuildTabs(activeRec.id);
       const wasEmpty = state.pinnedRunIds.length === 0;
       togglePinRun(activeRec.id);
       if (wasEmpty && state.pinnedRunIds.length > 0) {
@@ -301,11 +324,12 @@ function renderFacetConfigurator() {
       el('compare-section-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
     el('btn-facet-inspect-exact')?.addEventListener('click', () => {
+      unlockBuildTabs(activeRec.id);
       selectResultRun(activeRec.id);
       switchTab('results');
     });
     el('btn-facet-wb-exact')?.addEventListener('click', () => {
-      state.wbRunId = activeRec.id;
+      unlockBuildTabs(activeRec.id);
       switchTab('stability');
     });
   } else if (evalState.uniqueCompatibleBuilds.length > 0) {
@@ -373,6 +397,7 @@ function renderFacetConfigurator() {
         if (state.facetPartIds.has(id)) state.facetPartIds.delete(id);
         else state.facetPartIds.add(id);
       }
+      unlockBuildTabs();
       renderFacetConfigurator();
     });
   });
@@ -486,6 +511,7 @@ async function renderPinTrayAndCompare() {
   `;
   tableWrap.querySelectorAll('.btn-tbl-inspect').forEach(btn => {
     btn.addEventListener('click', () => {
+      unlockBuildTabs(btn.dataset.rid);
       selectResultRun(btn.dataset.rid);
       switchTab('results');
     });
@@ -748,6 +774,7 @@ function renderWinnersTab() {
 
   catGrid.querySelectorAll('.btn-win-3d').forEach(btn => {
     btn.addEventListener('click', () => {
+      unlockBuildTabs(btn.dataset.rid);
       selectResultRun(btn.dataset.rid);
       switchTab('results');
     });
@@ -755,6 +782,7 @@ function renderWinnersTab() {
   catGrid.querySelectorAll('.btn-cat-send').forEach(btn => {
     btn.addEventListener('click', () => {
       state.pinnedRunIds = btn.dataset.catRuns.split(',').filter(Boolean);
+      if (state.pinnedRunIds.length) unlockBuildTabs(state.pinnedRunIds[0]);
       renderFacetConfigurator();
       renderPinTrayAndCompare();
       switchTab('compare');

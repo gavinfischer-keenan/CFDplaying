@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Ridgeline Wind Tunnel Explorer — TripoFisch CFD Lab</title>
-  <link rel="stylesheet" href="./styles.css?v=6" />
+  <link rel="stylesheet" href="./styles.css?v=8" />
   <script src="./vendor/plotly-2.35.2.min.js"></script>
 </head>
 <body>
@@ -20,8 +20,8 @@
     <nav class="nav-tabs" id="nav-tabs">
       <button type="button" class="nav-btn active" data-tab="compare">1. Build Configurator</button>
       <button type="button" class="nav-btn" data-tab="winners">2. Best Mods &amp; Category Winners</button>
-      <button type="button" class="nav-btn" data-tab="results">3. 3D Wind Tunnel &amp; Slices</button>
-      <button type="button" class="nav-btn" data-tab="stability">4. Weight &amp; Balance / Tip-Over</button>
+      <button type="button" class="nav-btn tab-locked" data-tab="results" id="nav-tab-results" disabled title="Configure a build in Tab 1 or pick a mod in Tab 2 first">3. 3D Wind Tunnel &amp; Slices</button>
+      <button type="button" class="nav-btn tab-locked" data-tab="stability" id="nav-tab-stability" disabled title="Configure a build in Tab 1 or pick a mod in Tab 2 first">4. Weight &amp; Balance / Tip-Over</button>
       <button type="button" class="nav-btn" data-tab="about">5. Methodology</button>
     </nav>
 
@@ -476,6 +476,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=7"></script>
+  <script type="module" src="./app.js?v=8"></script>
 </body>
 </html>

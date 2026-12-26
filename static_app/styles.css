@@ -1718,3 +1718,14 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
   flex-wrap: wrap;
   align-items: center;
 }
+.nav-btn.tab-locked,
+.nav-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+  border-color: transparent;
+}
+.nav-btn.tab-locked:hover,
+.nav-btn:disabled:hover {
+  color: var(--muted);
+  border-color: transparent;
+}
