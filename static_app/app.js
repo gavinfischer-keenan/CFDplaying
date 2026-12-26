@@ -469,6 +469,41 @@ function renderPinTrayAndCompare() {
   } else {
     el('multi-acoustics-chart').innerHTML = '<div class="empty-state">Pin 1+ ULTIMATE runs to overlay transient aeroacoustic FFT spectra here.</div>';
   }
+
+  // 5. Side-by-Side Flow & Noise Slices across pinned builds (shown automatically when 2+ builds pinned)
+  renderPinnedSlicesCompare(rows);
+}
+
+function renderPinnedSlicesCompare(rows) {
+  const card = el('multi-slices-card');
+  const grid = el('multi-slices-grid');
+  if (!card || !grid) return;
+  if (!rows || rows.length < 2) {
+    card.classList.add('hidden');
+    grid.innerHTML = '';
+    return;
+  }
+  card.classList.remove('hidden');
+  const sliceKey = el('multi-slice-type')?.value || 'y3_centerline_u_mag';
+  const sliceTitle = el('multi-slice-type')?.selectedOptions?.[0]?.textContent || sliceKey;
+  const lbItems = [];
+  grid.innerHTML = rows.map((x, idx) => {
+    const src = x.run.slices?.[sliceKey];
+    if (!src) return '';
+    const lbIdx = lbItems.push({ url: src, caption: `#${idx + 1} ${x.label} [${x.pInfo.short}] — ${sliceTitle} (${x.m.drag_n.toFixed(1)} N)` }) - 1;
+    return `
+      <div class="multi-slice-tile" data-lb-idx="${lbIdx}">
+        <img src="${src}" loading="lazy" alt="${x.label} ${sliceTitle}" />
+        <div class="multi-slice-cap">
+          <strong>#${idx + 1} ${x.label}</strong>
+          <span>${x.m.drag_n.toFixed(1)} N</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+  grid.querySelectorAll('.multi-slice-tile').forEach(tile => {
+    tile.addEventListener('click', () => openGalleryLightbox(lbItems, parseInt(tile.dataset.lbIdx, 10)));
+  });
 }
 
 // ---------- Tab 2: Best Mods on Base Model & Category Winners ----------
@@ -1578,7 +1613,7 @@ function bindEvents() {
     renderFacetConfigurator();
     renderPinTrayAndCompare();
   });
-  el('btn-run-compare')?.addEventListener('click', runPairwiseCompare);
+  el('multi-slice-type')?.addEventListener('change', renderPinTrayAndCompare);
 
   // Results tab
   el('res-run-select')?.addEventListener('change', (e) => selectResultRun(e.target.value));
@@ -1670,7 +1705,6 @@ async function boot() {
     renderPinTrayAndCompare();
     renderWinnersTab();
     if (el('res-run-select')?.value) selectResultRun(el('res-run-select').value);
-    runPairwiseCompare();
   } catch (err) {
     el('pill-dataset').textContent = 'Dataset load error';
     el('facet-match-banner').innerHTML = `<div class="facet-match-banner subset"><div class="facet-match-title">Failed to load CFD dataset: ${err.message}</div></div>`;

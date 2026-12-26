@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Ridgeline Wind Tunnel Explorer — TripoFisch CFD Lab</title>
-  <link rel="stylesheet" href="./styles.css?v=3" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
   <script src="./vendor/plotly-2.35.2.min.js"></script>
 </head>
 <body>
@@ -85,43 +85,23 @@
             <div id="multi-parts-chart" class="plot-box-md"></div>
             <div id="multi-acoustics-chart" class="plot-box-md"></div>
           </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <h3>3. Pairwise A vs. B Side-by-Side Flow &amp; Noise Diff</h3>
-        <div class="compare-controls">
-          <label class="field">
-            <span>Baseline Run (A)</span>
-            <select id="cmp-base"></select>
-          </label>
-          <label class="field">
-            <span>Modified Run (B)</span>
-            <select id="cmp-mod"></select>
-          </label>
-          <label class="field">
-            <span>Truck Baseline Hwy MPG</span>
-            <input type="number" id="cmp-mpg" value="21.0" step="0.5" min="8" max="60" />
-          </label>
-          <button type="button" class="btn-primary" id="btn-run-compare">Compare A vs B</button>
-        </div>
-      </div>
-
-      <div id="cmp-output" class="hidden">
-        <div class="kpi-grid" id="cmp-kpis"></div>
-        <div class="grid-2">
-          <div class="card">
-            <h3>Drag Breakdown Comparison [N]</h3>
-            <div id="cmp-parts-chart" class="plot-box-md"></div>
+          <div id="multi-slices-card" class="hidden" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+            <div class="card-header" style="margin-bottom:8px;">
+              <h3 style="margin:0;font-size:14px;">Side-by-Side Flow &amp; Noise Slices (Pinned Builds)</h3>
+              <label class="v3d-inline">
+                <span>Slice View:</span>
+                <select id="multi-slice-type">
+                  <option value="y3_centerline_u_mag">Centerline Velocity |U|</option>
+                  <option value="z1_roof_u_mag">Roof Plan Velocity |U|</option>
+                  <option value="y3_centerline_cp">Centerline Pressure Cp</option>
+                  <option value="z1_roof_cp">Roof Plan Pressure Cp</option>
+                  <option value="y3_centerline_noise_db">Centerline Wind Noise dB</option>
+                  <option value="z1_roof_noise_db">Roof Plan Wind Noise dB</option>
+                </select>
+              </label>
+            </div>
+            <div id="multi-slices-grid" class="multi-slices-grid"></div>
           </div>
-          <div class="card">
-            <h3>Acoustic Spectrum Overlay (Baseline vs Mod)</h3>
-            <div id="cmp-acoustics-chart" class="plot-box-md"></div>
-          </div>
-        </div>
-        <div class="card">
-          <h3>Side-by-Side Flow &amp; Noise Slices (Click Any Image to Expand)</h3>
-          <div id="cmp-renders" class="cmp-renders-grid"></div>
         </div>
       </div>
     </section>
@@ -492,6 +472,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=3"></script>
+  <script type="module" src="./app.js?v=4"></script>
 </body>
 </html>
