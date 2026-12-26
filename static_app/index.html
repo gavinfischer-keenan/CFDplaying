@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Ridgeline Wind Tunnel Explorer — TripoFisch CFD Lab</title>
-  <link rel="stylesheet" href="./styles.css?v=1" />
+  <link rel="stylesheet" href="./styles.css?v=2" />
   <script src="./vendor/plotly-2.35.2.min.js"></script>
 </head>
 <body>
@@ -344,37 +344,41 @@
   </main>
 
   <!-- IMAGE LIGHTBOX MODAL -->
-  <div id="img-lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
-    <button type="button" class="lightbox-nav prev" id="lb-prev" title="Previous slice (←)">‹</button>
-    <div class="lightbox-inner">
-      <div id="lb-slice-bar" class="lb-slice-bar hidden">
-        <div class="lb-seg">
-          <button type="button" class="lb-seg-btn lb-group-btn active" data-group="y">Side Slices (Y)</button>
-          <button type="button" class="lb-seg-btn lb-group-btn" data-group="z">Top-Down Slices (Z)</button>
+  <div id="img-lightbox" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div id="lb-slice-bar" class="lb-slice-bar hidden">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div class="pill-group">
+          <button type="button" class="btn-xs lb-group-btn active" data-group="y">Side Slices (Y)</button>
+          <button type="button" class="btn-xs lb-group-btn" data-group="z">Top-Down Slices (Z)</button>
         </div>
-        <div class="lb-seg" id="lb-slice-pills"></div>
-        <div class="lb-seg">
-          <button type="button" class="lb-seg-btn lb-field-btn active" data-field="u_mag">Velocity |U|</button>
-          <button type="button" class="lb-seg-btn lb-field-btn" data-field="cp">Pressure Cp</button>
-          <button type="button" class="lb-seg-btn lb-field-btn" data-field="noise_db">Wind Noise dB</button>
+        <div class="pill-group">
+          <button type="button" class="btn-xs lb-field-btn active" data-field="u_mag">Velocity |U|</button>
+          <button type="button" class="btn-xs lb-field-btn" data-field="cp">Pressure Cp</button>
+          <button type="button" class="btn-xs lb-field-btn" data-field="noise_db">Wind Noise dB</button>
+          <button type="button" class="btn-danger" id="lb-close-btn" title="Close (Esc)">✕</button>
         </div>
-        <button type="button" class="lb-close-btn" id="lb-close-btn" title="Close (Esc)">✕</button>
       </div>
-      <img id="lb-img" src="" alt="CFD Visualization" />
-      <div id="lb-caption" class="lightbox-caption"></div>
+      <div class="pill-group" id="lb-slice-pills"></div>
     </div>
-    <button type="button" class="lightbox-nav next" id="lb-next" title="Next slice (→)">›</button>
+    <div class="lightbox-inner">
+      <button type="button" class="lightbox-nav prev" id="lb-prev" title="Previous slice (←)">‹</button>
+      <figure class="lightbox-figure">
+        <img id="lb-img" src="" alt="CFD Visualization" />
+        <figcaption id="lb-caption"></figcaption>
+      </figure>
+      <button type="button" class="lightbox-nav next" id="lb-next" title="Next slice (→)">›</button>
+    </div>
   </div>
 
   <!-- INTERACTIVE 3D CFD FIELD VIEWER MODAL -->
-  <div id="viewer3d-modal" class="lightbox hidden" role="dialog" aria-modal="true">
-    <div class="v3d-shell">
-      <div class="v3d-header">
-        <div class="v3d-title-group">
+  <div id="viewer3d-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="viewer3d-shell">
+      <div class="viewer3d-topbar">
+        <div class="viewer3d-title-wrap">
           <strong id="v3d-title">Interactive 3D Wind Tunnel</strong>
           <span id="v3d-status" class="badge">Ready</span>
         </div>
-        <div class="v3d-controls">
+        <div class="viewer3d-controls">
           <label class="v3d-inline">
             <span>Field:</span>
             <select id="v3d-field">
@@ -398,60 +402,51 @@
               <option value="z1_roof">Roof / Rack Plane (Z)</option>
             </select>
           </label>
-          <label class="v3d-chk"><input type="checkbox" id="v3d-chk-truck" checked /> Truck</label>
-          <label class="v3d-chk"><input type="checkbox" id="v3d-chk-truck-solid" /> Solid Truck</label>
-          <label class="v3d-chk"><input type="checkbox" id="v3d-chk-wake" /> Wake Balloon</label>
-          <label class="v3d-chk"><input type="checkbox" id="v3d-chk-hotspots" checked /> Hotspots</label>
-          <label class="v3d-chk"><input type="checkbox" id="v3d-chk-wire" /> Wire</label>
+          <label class="v3d-inline"><input type="checkbox" id="v3d-chk-truck" checked /> Truck</label>
+          <label class="v3d-inline"><input type="checkbox" id="v3d-chk-truck-solid" /> Solid</label>
+          <label class="v3d-inline"><input type="checkbox" id="v3d-chk-wake" /> Wake Balloon</label>
+          <label class="v3d-inline"><input type="checkbox" id="v3d-chk-hotspots" checked /> Hotspots</label>
+          <label class="v3d-inline"><input type="checkbox" id="v3d-chk-wire" /> Wire</label>
           <label class="v3d-inline" title="Slice Transparency">
             <span>Slice α:</span>
-            <input type="range" id="v3d-opacity" min="0.2" max="1" step="0.05" value="0.90" />
+            <input type="range" id="v3d-opacity" min="0.2" max="1" step="0.05" value="0.90" style="width:68px;" />
           </label>
           <label class="v3d-inline" title="CFD Color Contrast Boost">
             <span>Contrast:</span>
-            <input type="range" id="v3d-contrast" min="1.0" max="3.0" step="0.1" value="2.2" />
+            <input type="range" id="v3d-contrast" min="1.0" max="3.0" step="0.1" value="2.2" style="width:68px;" />
           </label>
           <button type="button" class="btn-danger" id="v3d-close">Close (Esc)</button>
         </div>
       </div>
 
       <!-- 3D Smoke-Wand Streamers Control Strip -->
-      <div class="v3d-stream-bar">
-        <div class="v3d-rake-row">
-          <span class="v3d-rake-group">3D Streamers — Vertical Sheets (L→R):</span>
-          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_v1_driver_outer" /> Drv Outer</label>
-          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_v2_driver_quarter" /> Drv Qtr</label>
-          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_v2a_driver_inner" /> Drv Inner</label>
-          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_v3_centerline" checked /> Centerline</label>
-          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_v4a_pass_inner" /> Pass Inner</label>
-          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_v4_pass_quarter" /> Pass Qtr</label>
-          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_v5_pass_outer" /> Pass Outer</label>
+      <div class="viewer3d-stream-bar">
+        <div class="pill-group" style="align-items:center;">
+          <span class="hint" style="font-weight:700;color:#cbd5e1;">Vertical Streamers:</span>
+          <label class="v3d-inline"><input type="checkbox" class="v3d-rake-chk" value="rake_v1_driver_outer" /> Drv Outer</label>
+          <label class="v3d-inline"><input type="checkbox" class="v3d-rake-chk" value="rake_v2_driver_quarter" /> Drv Qtr</label>
+          <label class="v3d-inline"><input type="checkbox" class="v3d-rake-chk" value="rake_v2a_driver_inner" /> Drv Inner</label>
+          <label class="v3d-inline"><input type="checkbox" class="v3d-rake-chk" value="rake_v3_centerline" checked /> Centerline</label>
+          <label class="v3d-inline"><input type="checkbox" class="v3d-rake-chk" value="rake_v4a_pass_inner" /> Pass Inner</label>
+          <label class="v3d-inline"><input type="checkbox" class="v3d-rake-chk" value="rake_v4_pass_quarter" /> Pass Qtr</label>
+          <label class="v3d-inline"><input type="checkbox" class="v3d-rake-chk" value="rake_v5_pass_outer" /> Pass Outer</label>
           <button type="button" class="btn-xs" id="v3d-rakes-all">All 13</button>
           <button type="button" class="btn-xs" id="v3d-rakes-vert">Vert</button>
           <button type="button" class="btn-xs" id="v3d-rakes-horiz">Horiz</button>
           <button type="button" class="btn-xs" id="v3d-rakes-none">None</button>
         </div>
-        <div class="v3d-rake-row">
-          <span class="v3d-rake-group">Horizontal Sheets (Low→High):</span>
-          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_h1_underbody" /> Underbody</label>
-          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_h_bumper" /> Bumper</label>
-          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_h_grille" /> Grille</label>
-          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_h2_doors" /> Doors/Mirrors</label>
-          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_h4_bed" /> Bed</label>
-          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_h3_rack_gaps" checked /> Mid-Windshield</label>
+        <div class="pill-group" style="align-items:center;">
+          <span class="hint" style="font-weight:700;color:#cbd5e1;">Horizontal Streamers:</span>
+          <label class="v3d-inline"><input type="checkbox" class="v3d-rake-chk" value="rake_h1_underbody" /> Underbody</label>
+          <label class="v3d-inline"><input type="checkbox" class="v3d-rake-chk" value="rake_h_bumper" /> Bumper</label>
+          <label class="v3d-inline"><input type="checkbox" class="v3d-rake-chk" value="rake_h_grille" /> Grille</label>
+          <label class="v3d-inline"><input type="checkbox" class="v3d-rake-chk" value="rake_h2_doors" /> Doors/Mirrors</label>
+          <label class="v3d-inline"><input type="checkbox" class="v3d-rake-chk" value="rake_h4_bed" /> Bed</label>
+          <label class="v3d-inline"><input type="checkbox" class="v3d-rake-chk" value="rake_h3_rack_gaps" checked /> Mid-Windshield</label>
         </div>
       </div>
 
-      <div class="v3d-stage" id="v3d-canvas-wrap">
-        <div class="v3d-cam-bar">
-          <button type="button" class="btn-xs" data-v3d-cam="iso">Iso Front</button>
-          <button type="button" class="btn-xs" data-v3d-cam="iso_rear">Iso Rear</button>
-          <button type="button" class="btn-xs" data-v3d-cam="side">Side</button>
-          <button type="button" class="btn-xs" data-v3d-cam="top">Top</button>
-          <button type="button" class="btn-xs" data-v3d-cam="front">Front</button>
-          <button type="button" class="btn-xs" data-v3d-cam="roof">Roof Close-Up</button>
-          <button type="button" class="btn-xs" data-v3d-cam="rack_gap">Rack &amp; Gap</button>
-        </div>
+      <div class="viewer3d-canvas-wrap" id="v3d-canvas-wrap">
         <div class="v3d-colorbar hidden" id="v3d-colorbar">
           <div class="v3d-cb-title" id="v3d-cb-title">Pressure Cp</div>
           <div class="v3d-cb-bar" id="v3d-cb-bar"></div>
@@ -461,11 +456,23 @@
             <span id="v3d-cb-max">+1.0</span>
           </div>
         </div>
-        <div class="v3d-hint">Left-drag: orbit · Right-drag: pan · Scroll: zoom · Click Solution Hunter hotspots to jump straight here</div>
+      </div>
+
+      <div class="viewer3d-footer">
+        <div class="pill-group">
+          <button type="button" class="btn-xs" data-v3d-cam="iso">Iso Front</button>
+          <button type="button" class="btn-xs" data-v3d-cam="iso_rear">Iso Rear</button>
+          <button type="button" class="btn-xs" data-v3d-cam="side">Side</button>
+          <button type="button" class="btn-xs" data-v3d-cam="top">Top</button>
+          <button type="button" class="btn-xs" data-v3d-cam="front">Front</button>
+          <button type="button" class="btn-xs" data-v3d-cam="roof">Roof Close-Up</button>
+          <button type="button" class="btn-xs" data-v3d-cam="rack_gap">Rack &amp; Gap</button>
+        </div>
+        <span>Left-drag: orbit · Right-drag: pan · Scroll: zoom</span>
       </div>
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=1"></script>
+  <script type="module" src="./app.js?v=2"></script>
 </body>
 </html>

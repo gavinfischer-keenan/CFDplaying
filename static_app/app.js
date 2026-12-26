@@ -668,10 +668,10 @@ function selectResultRun(runId) {
           ${partsBr.map(p => `
             <tr>
               <td><strong>${shortPartName(p.name)}</strong></td>
-              <td>${p.drag_n.toFixed(1)}</td>
-              <td>${p.share_pct.toFixed(1)}%</td>
-              <td>${(p.pressure_n ?? p.drag_n).toFixed(1)}</td>
-              <td>${(p.viscous_n ?? 0).toFixed(1)}</td>
+              <td>${Number(p.drag_n ?? 0).toFixed(1)}</td>
+              <td>${Number(p.drag_pct ?? p.share_pct ?? 0).toFixed(1)}%</td>
+              <td>${Number(p.pressure_drag_n ?? p.pressure_n ?? p.drag_n ?? 0).toFixed(1)}</td>
+              <td>${Number(p.viscous_drag_n ?? p.viscous_n ?? 0).toFixed(1)}</td>
             </tr>
           `).join('')}
         </tbody>
@@ -688,8 +688,8 @@ function selectResultRun(runId) {
     }, { displayModeBar: false, responsive: true });
 
     Plotly.react('res-pv-chart', [
-      { type: 'bar', name: 'Pressure (Wake) Drag', x: partsBr.map(p => shortPartName(p.name)), y: partsBr.map(p => p.pressure_n ?? p.drag_n), marker: { color: '#f59e0b' } },
-      { type: 'bar', name: 'Viscous (Skin Friction)', x: partsBr.map(p => shortPartName(p.name)), y: partsBr.map(p => p.viscous_n ?? 0), marker: { color: '#38bdf8' } },
+      { type: 'bar', name: 'Pressure (Wake) Drag', x: partsBr.map(p => shortPartName(p.name)), y: partsBr.map(p => Number(p.pressure_drag_n ?? p.pressure_n ?? p.drag_n ?? 0)), marker: { color: '#f59e0b' } },
+      { type: 'bar', name: 'Viscous (Skin Friction)', x: partsBr.map(p => shortPartName(p.name)), y: partsBr.map(p => Number(p.viscous_drag_n ?? p.viscous_n ?? 0)), marker: { color: '#38bdf8' } },
     ], {
       barmode: 'stack', paper_bgcolor: '#131926', plot_bgcolor: '#0d1117', font: { color: '#cbd5e1', size: 11 },
       margin: { l: 55, r: 15, t: 15, b: 85 }, yaxis: { title: 'Force [N]', gridcolor: '#1e293b' }, legend: { orientation: 'h', y: 1.14 },
@@ -745,7 +745,7 @@ function renderSliceBoxes(run) {
             ${opts.map(o => `<option value="${o.key}"${o.key === selKey ? ' selected' : ''}>${o.label}</option>`).join('')}
           </select>
         </div>
-        <div class="slice-img-wrap" data-open-lb="${b.id}">
+        <div class="render-img-wrap slice-img-wrap" data-open-lb="${b.id}">
           ${imgUrl ? `<img src="${imgUrl}" loading="lazy" alt="${b.title}" />` : '<div class="empty-state">Slice not available</div>'}
         </div>
       </div>
@@ -776,13 +776,13 @@ function renderSolutionHunter(run, title) {
   }
   grid.innerHTML = hotspots.map((h, i) => `
     <div class="hunter-card${h.kind === 'noise' ? ' noise' : ''}">
-      <div class="hunter-top">
-        <strong>#${i + 1} ${h.zone}</strong>
-        <span class="badge ${h.kind === 'noise' ? 'badge-fail' : 'badge-warn'}">${h.value} ${h.unit}</span>
+      <div class="hunter-card-top">
+        <strong>#${i + 1} ${h.zone || h.title || 'Hotspot'}</strong>
+        <span class="badge ${h.kind === 'noise' ? 'badge-fail' : 'badge-warn'}">${h.value ?? ''} ${h.unit || ''}</span>
       </div>
-      <p class="hunter-advice">${h.advice}</p>
+      <p class="hunter-rec">${h.advice || h.recommendation || ''}</p>
       <div class="hunter-foot">
-        <span class="hint">XYZ: (${h.pos.map(v => v.toFixed(2)).join(', ')}) m</span>
+        <span class="hint">XYZ: (${(h.pos || [0,0,0]).map(v => Number(v).toFixed(2)).join(', ')}) m</span>
         ${run.has_3d ? `<button type="button" class="btn-xs btn-focus-hs" data-hs-idx="${i}">Focus in 3D →</button>` : ''}
       </div>
     </div>
