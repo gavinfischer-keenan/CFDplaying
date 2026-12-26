@@ -517,30 +517,46 @@ function renderWinnersTab() {
   const refMpg = parseFloat(el('winners-ref-mpg')?.value || '21.0');
   const refGal100 = 100.0 / refMpg;
 
-  // Strictly apples-to-apples Quick Aero 70 mph solo runs vs Stock Base Truck
-  const quickRecords = idx.records.filter(r => r.preset === 'quick_aero' && r.run.metrics?.drag_n != null);
-  const stockRec = quickRecords.find(r => r.modIds.length === 0 && r.stanceKey === 'stock') || quickRecords[0];
-  if (!stockRec) return;
-
-  const baseDrag = stockRec.run.metrics.drag_n;
-  const baseGal = stockRec.run.metrics.aero_gal_per_100mi || 0;
+  // Map each simulation preset tier to its own matching Stock Base Truck run so ΔDrag & ΔMPG are always apples-to-apples!
+  const validRecords = idx.records.filter(r => r.run.metrics?.drag_n != null);
+  const stockByPreset = new Map();
+  for (const r of validRecords) {
+    if (r.modIds.length === 0 && r.stanceKey === 'stock') {
+      stockByPreset.set(r.preset, r);
+    }
+  }
+  const primaryStock = stockByPreset.get('quick_aero') || stockByPreset.get('eng_aero') || validRecords[0];
+  if (!primaryStock) return;
 
   const calcDelta = (rec) => {
     const m = rec.run.metrics;
+    const tierBase = stockByPreset.get(rec.preset) || primaryStock;
+    const baseDrag = tierBase.run.metrics.drag_n;
+    const baseGal = tierBase.run.metrics.aero_gal_per_100mi || 0;
     const dDrag = m.drag_n - baseDrag;
     const dPct = baseDrag ? (100.0 * dDrag / baseDrag) : 0;
     const estMpg = 100.0 / Math.max(0.5, refGal100 + ((m.aero_gal_per_100mi || 0) - baseGal));
     const dMpg = estMpg - refMpg;
-    return { rec, m, dDrag, dPct, estMpg, dMpg };
+    return { rec, m, dDrag, dPct, estMpg, dMpg, tierBase };
   };
 
-  // All 1-mod solo runs (plus stock + lift/tire stance runs)
-  const soloEntries = quickRecords
+  // Pick one best screening run per unique buildKey across quick_aero / eng_aero (prefer eng_aero if both exist)
+  const screenByBuild = new Map();
+  for (const r of validRecords) {
+    if (r.preset !== 'quick_aero' && r.preset !== 'eng_aero') continue;
+    const prev = screenByBuild.get(r.buildKey);
+    if (!prev || r.presetTier > prev.presetTier) screenByBuild.set(r.buildKey, r);
+  }
+  const screenRecords = Array.from(screenByBuild.values());
+
+  // All 1-mod solo runs (plus stock + lift/tire stance runs), sorted by ΔDrag vs matching tier Stock Base Truck!
+  const soloEntries = screenRecords
     .filter(r => (r.modIds.length === 1 && r.stanceKey === 'stock') || r.modIds.length === 0)
     .map(calcDelta)
-    .sort((a, b) => a.m.drag_n - b.m.drag_n);
+    .sort((a, b) => a.dDrag - b.dDrag);
 
-  const nonStockSolo = soloEntries.filter(x => x.rec.id !== stockRec.id);
+  const stockEntry = soloEntries.find(x => x.rec.modIds.length === 0 && x.rec.stanceKey === 'stock') || calcDelta(primaryStock);
+  const nonStockSolo = soloEntries.filter(x => !(x.rec.modIds.length === 0 && x.rec.stanceKey === 'stock'));
   const bestMod = nonStockSolo[0];
   const worstMod = nonStockSolo[nonStockSolo.length - 1];
   const beatStockCount = nonStockSolo.filter(x => x.dDrag < 0).length;
@@ -548,12 +564,12 @@ function renderWinnersTab() {
 
   kpiHost.innerHTML = [
     ['Best Single Mod (Lowest Drag)', bestMod ? bestMod.rec.title : '—', bestMod ? `${fmtS(bestMod.dDrag, 1)} N (${fmtS(bestMod.dPct, 1)}%) · ${bestMod.estMpg.toFixed(2)} MPG` : '', 'kpi-good'],
-    ['Stock Base Ridgeline (70 mph)', `${baseDrag.toFixed(1)} N`, `Cd ${stockRec.run.metrics.cd.toFixed(4)} · Ref ${refMpg.toFixed(1)} MPG`, ''],
+    ['Stock Base Ridgeline (70 mph)', `${primaryStock.run.metrics.drag_n.toFixed(1)} N`, `Matched to each run's mesh tier · Ref ${refMpg.toFixed(1)} MPG`, ''],
     ['Mods That Beat Stock Drag', `${beatStockCount} of ${nonStockSolo.length}`, 'Single mods that actually cut highway drag', 'kpi-good'],
     ['Biggest Single-Mod Drag Hit', worstMod ? worstMod.rec.title : '—', worstMod ? `${fmtS(worstMod.dDrag, 1)} N (${fmtS(worstMod.dPct, 1)}%) · ${worstMod.estMpg.toFixed(2)} MPG` : '', 'kpi-bad'],
   ].map(([l, v, sub, cls]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val ${cls}" style="font-size:17px;">${v}</div><div class="kpi-sub">${sub}</div></div>`).join('');
 
-  // Full ranked horizontal bar chart of every single mod done to a base model
+  // Full ranked horizontal bar chart of every single mod done to a base model (matched against its own tier's Stock Base Truck)
   const chartHeight = Math.max(460, soloEntries.length * 22 + 90);
   chartHost.style.height = `${chartHeight}px`;
   Plotly.react('winners-solo-chart', [{
@@ -561,17 +577,17 @@ function renderWinnersTab() {
     orientation: 'h',
     y: soloEntries.map(x => x.rec.title).reverse(),
     x: soloEntries.map(x => x.dDrag).reverse(),
-    text: soloEntries.map(x => x.rec.id === stockRec.id ? `STOCK (${x.m.drag_n.toFixed(0)} N)` : `${fmtS(x.dDrag, 1)} N (${fmtS(x.dPct, 1)}%) · ${x.estMpg.toFixed(1)} MPG`).reverse(),
+    text: soloEntries.map(x => (x.rec.modIds.length === 0 && x.rec.stanceKey === 'stock') ? `STOCK BASELINE (0.0 N)` : `${fmtS(x.dDrag, 1)} N (${fmtS(x.dPct, 1)}%) · ${x.estMpg.toFixed(1)} MPG`).reverse(),
     textposition: 'outside',
     marker: {
-      color: soloEntries.map(x => x.rec.id === stockRec.id ? '#38bdf8' : (x.dDrag <= 0 ? '#22c55e' : (x.dPct < 6 ? '#f59e0b' : '#f43f5e'))).reverse(),
+      color: soloEntries.map(x => (x.rec.modIds.length === 0 && x.rec.stanceKey === 'stock') ? '#38bdf8' : (x.dDrag <= 0 ? '#22c55e' : (x.dPct < 6 ? '#f59e0b' : '#f43f5e'))).reverse(),
     },
   }], {
     title: { text: 'Drag Change vs. Stock Ridgeline — All Single-Mod & Stance Tests (Left / Green = Better Aero)', font: { size: 12.5, color: '#e2e8f0' } },
     paper_bgcolor: '#131926', plot_bgcolor: '#0d1117',
     font: { color: '#cbd5e1', size: 11 },
-    margin: { l: 255, r: 135, t: 38, b: 42 },
-    xaxis: { title: 'Δ Drag Force vs. Stock [N] (Negative = Less Drag Than Stock)', gridcolor: '#1e293b', zeroline: true, zerolinecolor: '#38bdf8', zerolinewidth: 2 },
+    margin: { l: 255, r: 145, t: 38, b: 42 },
+    xaxis: { title: 'Δ Drag Force vs. Tier-Matched Stock [N] (Negative = Less Drag Than Stock)', gridcolor: '#1e293b', zeroline: true, zerolinecolor: '#38bdf8', zerolinewidth: 2 },
   }, { displayModeBar: false, responsive: true });
 
   // Category Winners (One-Off Comparison by Type)
@@ -582,23 +598,23 @@ function renderWinnersTab() {
     if (!grp) continue;
     let items = [];
     if (catId === 'stance') {
-      items = quickRecords.filter(r => r.modIds.length === 0).map(calcDelta);
+      items = screenRecords.filter(r => r.modIds.length === 0).map(calcDelta);
     } else if (catId === 'cargo_tents') {
-      // Include solo roof cargo (OEM Roof Basket) + 2-part rack+RTT combos so every tent/box is represented!
+      // Include solo roof cargo + 2-part rack+RTT combos so every tent/box is represented!
       const bucketIds = new Set(idx.groupBuckets.get('cargo_tents').map(o => o.id));
-      items = quickRecords
+      items = screenRecords
         .filter(r => r.stanceKey === 'stock' && r.modIds.length <= 2 && r.modIds.some(id => bucketIds.has(id)))
         .map(calcDelta);
     } else {
       const bucketIds = new Set(idx.groupBuckets.get(catId).map(o => o.id));
-      items = quickRecords
+      items = screenRecords
         .filter(r => r.stanceKey === 'stock' && r.modIds.length === 1 && bucketIds.has(r.modIds[0]))
         .map(calcDelta);
     }
     if (!items.length) continue;
-    items.sort((a, b) => a.m.drag_n - b.m.drag_n);
+    items.sort((a, b) => a.dDrag - b.dDrag);
     const winner = items[0];
-    const catRunIds = [stockRec.id, ...items.map(x => x.rec.id)].filter((v, i, a) => a.indexOf(v) === i);
+    const catRunIds = [stockEntry.rec.id, ...items.map(x => x.rec.id)].filter((v, i, a) => a.indexOf(v) === i);
 
     cardsHtml.push(`
       <div class="winner-card">
