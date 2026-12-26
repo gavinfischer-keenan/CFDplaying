@@ -50,6 +50,7 @@ TIRE_PRESETS: dict[str, dict[str, Any]] = {
 
 LIFT_PRESETS: list[dict[str, Any]] = [
     {"lift_in": 0.0, "label": "Stock Height (0\")", "note": "Factory suspension"},
+    {"lift_in": 0.5, "label": "0.5\" Mild Spacer", "note": "Subtle 0.5\" ride-height lift"},
     {"lift_in": 1.0, "label": "1.0\" Level / Spacer", "note": "Mild front/rear spacer lift"},
     {"lift_in": 1.5, "label": "1.5\" Traxda / HRG", "note": "Popular Ridgeline overland lift"},
     {"lift_in": 2.0, "label": "2.0\" Traxda / JSport", "note": "Full 2\" trail suspension lift"},

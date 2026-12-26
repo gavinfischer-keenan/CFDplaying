@@ -70,6 +70,7 @@ const TIRE_PRESETS_FALLBACK = {
 
 const LIFT_PRESETS_FALLBACK = [
   { lift_in: 0.0, label: 'Stock (0")', note: 'Factory suspension' },
+  { lift_in: 0.5, label: '0.5" Mild', note: 'Subtle 0.5" lift' },
   { lift_in: 1.0, label: '1.0" Level', note: 'Mild spacer lift' },
   { lift_in: 1.5, label: '1.5" Lift', note: 'Traxda / HRG overland' },
   { lift_in: 2.0, label: '2.0" Lift', note: 'Traxda / JSport trail' },
