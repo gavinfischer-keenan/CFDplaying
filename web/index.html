@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TruckCFD Studio — Aero &amp; Aeroacoustics Workbench</title>
-  <link rel="stylesheet" href="/styles.css?v=4" />
+  <link rel="stylesheet" href="/styles.css?v=7" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
   <script type="importmap">
     {
@@ -29,7 +29,7 @@
       <button class="nav-btn active" data-tab="garage">1. Garage &amp; 3D Assembly</button>
       <button class="nav-btn" data-tab="tunnel">2. Wind Tunnel Runner</button>
       <button class="nav-btn" data-tab="results">3. Results &amp; Acoustics</button>
-      <button class="nav-btn" data-tab="compare">4. Batch &amp; Multi-Compare</button>
+      <button class="nav-btn" data-tab="compare">4. Configurator &amp; Multi-Compare</button>
       <button class="nav-btn" data-tab="stability">5. Weight &amp; Balance / Tip-Over</button>
     </nav>
 
@@ -401,45 +401,39 @@
       </div>
     </section>
 
-    <!-- TAB 4: BATCH EXPERIMENT MATRIX & MULTI-SETUP COMPARE -->
+    <!-- TAB 4: FACETED BUILD CONFIGURATOR & MULTI-COMPARE -->
     <section class="tab-panel" id="tab-compare">
-      <!-- Part A: Multi-Setup Batch Queue Launcher -->
+      <!-- Part A: Faceted Column-Box Configurator -->
       <div class="card">
-        <div class="card-header">
-          <h3>1. Queue Multi-Setup Experiment Batch (Let .5.10 Run All Selected Setups)</h3>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button type="button" class="btn-xs" id="btn-batch-all">Check All</button>
-            <button type="button" class="btn-xs" id="btn-batch-none">Clear</button>
+        <div class="facet-topbar">
+          <div>
+            <h3 style="margin:0;">1. Build Configurator (Column Selector)</h3>
+            <div class="hint" style="margin-top:2px;">Start from Base Truck · Click any option to filter to compatible tested builds · Unclick to restore all choices</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <div class="facet-tier-pills" id="facet-tier-pills">
+              <button type="button" class="facet-tier-btn active" data-tier="all">All Tiers</button>
+              <button type="button" class="facet-tier-btn" data-tier="quick_aero">Quick Aero</button>
+              <button type="button" class="facet-tier-btn" data-tier="eng_aero">Detailed 2x</button>
+              <button type="button" class="facet-tier-btn" data-tier="ultimate">ULTIMATE</button>
+            </div>
+            <button type="button" class="btn-xs" id="btn-facet-reset">Reset to Base Truck</button>
           </div>
         </div>
-        <div id="batch-setups-grid" class="batch-grid"></div>
-        <div class="batch-controls">
-          <label class="field">
-            <span>Simulation Preset</span>
-            <select id="batch-preset"></select>
-          </label>
-          <label class="field">
-            <span>Speed [mph]</span>
-            <input type="number" id="batch-speed" value="70" min="15" max="150" step="5" />
-          </label>
-          <label class="field">
-            <span>Yaw [°]</span>
-            <input type="number" id="batch-yaw" value="0" min="-20" max="20" step="1" />
-          </label>
-          <label class="field">
-            <span>CPU Cores</span>
-            <input type="number" id="batch-cores" value="20" min="2" max="24" step="2" />
-          </label>
-          <button type="button" class="btn-primary lg" id="btn-launch-batch">Queue Checked Setups</button>
-        </div>
-        <div id="batch-msg" class="status-msg"></div>
+
+        <div id="facet-active-strip" class="facet-active-strip"></div>
+        <div id="facet-match-banner"></div>
+        <div id="facet-columns-grid" class="facet-columns-grid"></div>
       </div>
 
-      <!-- Part B: Full Multi-Setup Comparison Plots & Ranked Leaderboard -->
+      <!-- Part B: Pinned Multi-Compare Leaderboard & Plots -->
       <div class="card">
         <div class="card-header">
-          <h3>2. Full Multi-Setup Comparison Leaderboard &amp; Plots</h3>
-          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <div>
+            <h3 style="margin:0;">2. Multi-Compare Leaderboard &amp; Plots <span id="pin-count-badge" class="badge badge-cyan" style="margin-left:6px;">0 Pinned</span></h3>
+            <div class="hint" style="margin-top:2px;">Pin builds from the Column Selector above or use a quick preset group</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <label class="v3d-inline">
               <span>Reference Baseline:</span>
               <select id="multi-ref-run"></select>
@@ -448,10 +442,14 @@
               <span>Ref Hwy MPG:</span>
               <input type="number" id="multi-ref-mpg" value="21.0" step="0.5" min="8" max="60" style="width:72px;" />
             </label>
-            <button type="button" class="btn-secondary" id="btn-multi-refresh">Update Multi-Plots</button>
+            <button type="button" class="btn-xs" id="btn-pin-top8">Top 8 Aero</button>
+            <button type="button" class="btn-xs" id="btn-pin-covers">Covers &amp; Caps</button>
+            <button type="button" class="btn-xs" id="btn-pin-racks">Racks &amp; Tents</button>
+            <button type="button" class="btn-xs" id="btn-pin-all-solo">All Solo Mods</button>
+            <button type="button" class="btn-xs" id="btn-pin-clear">Clear</button>
           </div>
         </div>
-        <div id="multi-runs-checks" class="chip-box" style="margin-bottom:12px;"></div>
+        <div id="pin-tray" class="pin-tray"></div>
         <div id="multi-table-wrap"></div>
         <div class="grid-2" style="margin-top:12px;">
           <div id="multi-drag-chart" class="plot-box-md"></div>
@@ -500,6 +498,41 @@
           <div id="cmp-renders" class="cmp-renders-grid"></div>
         </div>
       </div>
+
+      <!-- Part D: Collapsible Studio Batch Queue Launcher -->
+      <details class="card" id="batch-launcher-details" style="margin-top:12px;">
+        <summary class="collapse-summary" style="font-size:14px;">
+          <span>4. Batch Experiment Queue Launcher (Run Multiple Saved Setups on Compute Server)</span>
+          <span class="hint">Click to expand ▾</span>
+        </summary>
+        <div style="margin-top:12px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+            <button type="button" class="btn-xs" id="btn-batch-all">Check All</button>
+            <button type="button" class="btn-xs" id="btn-batch-none">Clear</button>
+          </div>
+          <div id="batch-setups-grid" class="batch-grid"></div>
+          <div class="batch-controls">
+            <label class="field">
+              <span>Simulation Preset</span>
+              <select id="batch-preset"></select>
+            </label>
+            <label class="field">
+              <span>Speed [mph]</span>
+              <input type="number" id="batch-speed" value="70" min="15" max="150" step="5" />
+            </label>
+            <label class="field">
+              <span>Yaw [°]</span>
+              <input type="number" id="batch-yaw" value="0" min="-20" max="20" step="1" />
+            </label>
+            <label class="field">
+              <span>CPU Cores</span>
+              <input type="number" id="batch-cores" value="20" min="2" max="24" step="2" />
+            </label>
+            <button type="button" class="btn-primary lg" id="btn-launch-batch">Queue Checked Setups</button>
+          </div>
+          <div id="batch-msg" class="status-msg"></div>
+        </div>
+      </details>
     </section>
 
     <!-- TAB 5: WEIGHT & BALANCE / TIP-OVER & CROSSWIND STABILITY -->
@@ -794,6 +827,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js?v=6"></script>
+  <script type="module" src="/app.js?v=7"></script>
 </body>
 </html>

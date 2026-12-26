@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ridgeline Wind Tunnel Explorer — TripoFisch CFD Lab</title>
+  <link rel="stylesheet" href="./styles.css?v=1" />
+  <script src="./vendor/plotly-2.35.2.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">CFD</div>
+      <div>
+        <div class="brand-title">Ridgeline Wind Tunnel Explorer</div>
+        <div class="brand-sub">OpenFOAM Aerodynamics, 3D Streamers &amp; Stability Lab · TripoFisch</div>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" id="nav-tabs">
+      <button type="button" class="nav-btn active" data-tab="compare">1. Build Configurator &amp; Compare</button>
+      <button type="button" class="nav-btn" data-tab="results">2. 3D Wind Tunnel &amp; Slices</button>
+      <button type="button" class="nav-btn" data-tab="stability">3. Weight &amp; Balance / Tip-Over</button>
+      <button type="button" class="nav-btn" data-tab="about">4. Methodology</button>
+    </nav>
+
+    <div class="sys-pills">
+      <span class="pill ok" id="pill-dataset">Loading dataset...</span>
+      <a class="pill" href="https://tripofisch.com/windtunnel/" style="text-decoration:none;">← TripoFisch</a>
+    </div>
+  </header>
+
+  <main class="main-container">
+    <!-- TAB 1: FACETED BUILD CONFIGURATOR & MULTI-COMPARE -->
+    <section class="tab-panel active" id="tab-compare">
+      <div class="card">
+        <div class="facet-topbar">
+          <div>
+            <h3 style="margin:0;">1. Interactive Build Configurator (Column Selector)</h3>
+            <div class="hint" style="margin-top:2px;">Start from the Stock Honda Ridgeline · Click accessories or lift/tires to filter compatible wind-tunnel builds · Unclick any option to restore all choices</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <div class="facet-tier-pills" id="facet-tier-pills">
+              <button type="button" class="facet-tier-btn active" data-tier="all">All Tiers</button>
+              <button type="button" class="facet-tier-btn" data-tier="quick_aero">Quick Aero</button>
+              <button type="button" class="facet-tier-btn" data-tier="eng_aero">Detailed 2x</button>
+              <button type="button" class="facet-tier-btn" data-tier="ultimate">ULTIMATE</button>
+            </div>
+            <button type="button" class="btn-xs" id="btn-facet-reset">Reset to Base Truck</button>
+          </div>
+        </div>
+
+        <div id="facet-active-strip" class="facet-active-strip"></div>
+        <div id="facet-match-banner"></div>
+        <div id="facet-columns-grid" class="facet-columns-grid"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 style="margin:0;">2. Multi-Compare Leaderboard &amp; Plots <span id="pin-count-badge" class="badge badge-cyan" style="margin-left:6px;">0 Pinned</span></h3>
+            <div class="hint" style="margin-top:2px;">Pin builds from the Column Selector above or load a curated comparison group</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <label class="v3d-inline">
+              <span>Reference Baseline:</span>
+              <select id="multi-ref-run"></select>
+            </label>
+            <label class="v3d-inline">
+              <span>Ref Hwy MPG:</span>
+              <input type="number" id="multi-ref-mpg" value="21.0" step="0.5" min="8" max="60" style="width:72px;" />
+            </label>
+            <button type="button" class="btn-xs" id="btn-pin-top8">Top 8 Aero</button>
+            <button type="button" class="btn-xs" id="btn-pin-covers">Covers &amp; Caps</button>
+            <button type="button" class="btn-xs" id="btn-pin-racks">Racks &amp; Tents</button>
+            <button type="button" class="btn-xs" id="btn-pin-all-solo">All Solo Mods</button>
+            <button type="button" class="btn-xs" id="btn-pin-clear">Clear</button>
+          </div>
+        </div>
+        <div id="pin-tray" class="pin-tray"></div>
+        <div id="multi-table-wrap"></div>
+        <div class="grid-2" style="margin-top:12px;">
+          <div id="multi-drag-chart" class="plot-box-md"></div>
+          <div id="multi-pareto-chart" class="plot-box-md"></div>
+        </div>
+        <div class="grid-2" style="margin-top:12px;">
+          <div id="multi-parts-chart" class="plot-box-md"></div>
+          <div id="multi-acoustics-chart" class="plot-box-md"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>3. Pairwise A vs. B Side-by-Side Flow &amp; Noise Diff</h3>
+        <div class="compare-controls">
+          <label class="field">
+            <span>Baseline Run (A)</span>
+            <select id="cmp-base"></select>
+          </label>
+          <label class="field">
+            <span>Modified Run (B)</span>
+            <select id="cmp-mod"></select>
+          </label>
+          <label class="field">
+            <span>Truck Baseline Hwy MPG</span>
+            <input type="number" id="cmp-mpg" value="21.0" step="0.5" min="8" max="60" />
+          </label>
+          <button type="button" class="btn-primary" id="btn-run-compare">Compare A vs B</button>
+        </div>
+      </div>
+
+      <div id="cmp-output" class="hidden">
+        <div class="kpi-grid" id="cmp-kpis"></div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Drag Breakdown Comparison [N]</h3>
+            <div id="cmp-parts-chart" class="plot-box-md"></div>
+          </div>
+          <div class="card">
+            <h3>Acoustic Spectrum Overlay (Baseline vs Mod)</h3>
+            <div id="cmp-acoustics-chart" class="plot-box-md"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Side-by-Side Flow &amp; Noise Slices (Click Any Image to Expand)</h3>
+          <div id="cmp-renders" class="cmp-renders-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: 3D WIND TUNNEL & RUN RESULTS -->
+    <section class="tab-panel" id="tab-results">
+      <div class="results-toolbar card">
+        <div class="card-header" style="margin-bottom:8px;">
+          <h3>Inspect Completed Run <span id="res-history-count" class="badge" style="margin-left:6px;">0</span></h3>
+          <div class="row-select">
+            <label class="field inline-field">
+              <span>Active Build:</span>
+              <select id="res-run-select"></select>
+            </label>
+            <div id="res-meta-badges" class="meta-badges"></div>
+            <button type="button" class="btn-secondary" id="btn-res-open-wb">Analyze W&amp;B / Tip-Over →</button>
+          </div>
+        </div>
+        <div id="res-history-grid" class="res-history-grid"></div>
+      </div>
+
+      <div id="res-content">
+        <div class="kpi-grid" id="res-kpis"></div>
+
+        <!-- 6 Paired MRI Slice Boxes + Launch 3D Wind Tunnel -->
+        <div class="card">
+          <div class="card-header">
+            <h3>Flow Visualizations (6 Side &amp; Top-Down MRI Slice Boxes)</h3>
+            <span class="hint">Pick any slice plane per box · Click any image to expand full-screen</span>
+          </div>
+          <div id="res-renders-grid" class="renders-grid-2"></div>
+
+          <!-- Full-Width Interactive 3D Wind Tunnel Launch Card -->
+          <div id="res-3d-hero" style="margin-top:14px;"></div>
+        </div>
+
+        <!-- Per-Part Drag Breakdown + Pressure vs Viscous + Highway Speed Curve -->
+        <div class="grid-2">
+          <div class="card">
+            <h3>Per-Component Drag Breakdown</h3>
+            <div id="res-part-table"></div>
+            <div id="res-part-chart" class="plot-box-sm"></div>
+          </div>
+          <div class="card">
+            <h3>Pressure (Wake) vs. Viscous (Friction) Drag</h3>
+            <div id="res-pv-chart" class="plot-box-md"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Highway Speed Curve — Aero HP &amp; Drag Force (45–85 mph)</h3>
+          <div id="res-speed-chart" class="plot-box-md"></div>
+        </div>
+
+        <!-- Solution Hunter Hotspots -->
+        <div class="card" id="solution-hunter-card">
+          <div class="card-header">
+            <h3>Solution Hunter — Automated Drag &amp; Noise Hotspots</h3>
+            <button type="button" class="btn-xs" id="btn-hunter-3d">Open Drag Density &amp; Wake in 3D ⟳</button>
+          </div>
+          <div id="hunter-grid" class="hunter-grid"></div>
+        </div>
+
+        <!-- Aeroacoustics Lab -->
+        <div class="card">
+          <div class="card-header">
+            <h3>Aeroacoustics Lab — Virtual Microphones, Whistle Detector &amp; Audio</h3>
+            <span id="acoustics-summary-badge" class="badge"></span>
+          </div>
+          <div id="acoustics-whistles" class="whistle-strip"></div>
+          <div id="res-acoustics-plots" class="grid-2 hidden">
+            <div id="res-acoustics-fft" class="plot-box-md"></div>
+            <div id="res-acoustics-oct" class="plot-box-md"></div>
+          </div>
+          <div id="acoustics-audio-grid" class="audio-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: CLIENT-SIDE WEIGHT & BALANCE / TIP-OVER CALCULATOR -->
+    <section class="tab-panel" id="tab-stability">
+      <div class="split-stability">
+        <aside class="sidebar">
+          <div class="card">
+            <div class="card-header">
+              <h3>Aircraft-Style Load Sheet</h3>
+              <span id="wb-stance-badge" class="badge badge-cyan">Stock</span>
+            </div>
+            <p class="tiny-help" style="margin-top:0;margin-bottom:10px;">
+              100% live browser physics: computes <strong>3D CG</strong>, <strong>Front/Rear &amp; L/R Axle Loads</strong>, <strong>Coil-Spring Off-Camber Tip-Over Angle</strong>, and <strong>Highway Crosswind Gust Rollover Envelopes</strong> using exact 3D STL centroids and solved CFD lift/side coefficients.
+            </p>
+            <label class="field">
+              <span>Select Tested Build (Auto-Loads Parts, Stance &amp; CFD Lift)</span>
+              <select id="wb-build-run"></select>
+            </label>
+
+            <div class="row-2">
+              <label class="field">
+                <span>Truck Curb Weight [lbs]</span>
+                <input type="number" id="wb-curb" value="4480" min="3000" max="6000" step="10" />
+              </label>
+              <label class="field">
+                <span>Driver [lbs] (Left Seat)</span>
+                <input type="number" id="wb-driver" value="185" min="0" max="400" step="5" />
+              </label>
+            </div>
+            <div class="row-2">
+              <label class="field">
+                <span>Front Passenger [lbs]</span>
+                <input type="number" id="wb-fpass" value="0" min="0" max="400" step="5" />
+              </label>
+              <label class="field">
+                <span>Rear Passengers [lbs]</span>
+                <input type="number" id="wb-rpass" value="0" min="0" max="800" step="10" />
+              </label>
+            </div>
+            <div class="row-2">
+              <label class="field">
+                <span>Bed Cargo / Cooler [lbs]</span>
+                <input type="number" id="wb-bed-cargo" value="0" min="0" max="1500" step="10" />
+              </label>
+              <label class="field">
+                <span>Roof Box / Overhead Cargo [lbs]</span>
+                <input type="number" id="wb-roof-cargo" value="0" min="0" max="400" step="5" />
+              </label>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn-primary" id="btn-wb-recalc">Recalculate W&amp;B</button>
+              <button type="button" class="btn-secondary" id="btn-wb-reset">Reset Default Weights</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Mounted Accessory Weights</h3>
+              <span class="hint">Edit lbs · auto-uses 3D STL CG</span>
+            </div>
+            <div id="wb-items-table" class="wb-items-list">
+              <div class="empty-state">Stock build selected (no aftermarket accessories).</div>
+            </div>
+          </div>
+        </aside>
+
+        <div class="stability-main">
+          <div id="wb-warnings" class="wb-warnings hidden"></div>
+          <div class="kpi-grid" id="wb-kpis"></div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Axle Weight Split &amp; Lateral Balance</h3>
+              <span id="wb-sail-meta" class="hint"></span>
+            </div>
+            <div id="wb-balance-bars" class="wb-balance-grid"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>1. Aircraft-Style Weight &amp; Balance CG Envelope (Gross Weight vs. CG Station)</h3>
+              <span class="hint">Honda Ridgeline AWD GVWR 6,019 lbs · F-GAWR 3,197 · R-GAWR 3,263</span>
+            </div>
+            <div id="wb-envelope-chart" class="plot-box-md"></div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h3>2. Straight Highway Crosswind Envelope (0.0 g)</h3>
+                <span class="hint">Windward Tire Unloading %</span>
+              </div>
+              <div id="wb-gust-straight-chart" class="plot-box-md"></div>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <h3 id="wb-curve-title">3. Highway Curve / Swerve + Crosswind</h3>
+                <select id="wb-corner-g" class="slice-card-sel" title="Lateral cornering g-load">
+                  <option value="0.25">0.25 g — Highway Sweep</option>
+                  <option value="0.35" selected>0.35 g — On-Ramp / Curve</option>
+                  <option value="0.55">0.55 g — Emergency Swerve</option>
+                </select>
+              </div>
+              <div id="wb-gust-curve-chart" class="plot-box-md"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: METHODOLOGY & ABOUT -->
+    <section class="tab-panel" id="tab-about">
+      <div class="card" style="max-width:980px;margin:0 auto;">
+        <h2>Wind Tunnel Methodology &amp; OpenFOAM CFD Pipeline</h2>
+        <p style="color:#cbd5e1;line-height:1.65;">
+          Every aerodynamic number, 2D MRI flow slice, 3D surface pressure map, and smoke-wand streamer in this explorer is computed directly with <strong>OpenFOAM ESI v2606</strong> on a full-scale 3D CAD model of the Mk2 Honda Ridgeline (2017–2026) fitted with watertight 3D models of real overland accessories, racks, campers, lift kits, and oversized tires.
+        </p>
+        <div class="grid-2" style="margin-top:14px;">
+          <div class="card" style="background:#0d1320;">
+            <h3>Simulation Tiers</h3>
+            <ul style="color:#cbd5e1;line-height:1.7;padding-left:18px;margin:0;">
+              <li><strong>Quick Aero (~2.0–3.2M cells):</strong> Steady <em>k-ω SST</em> RANS (450 iterations) for fast, consistent apples-to-apples screening across individual accessories.</li>
+              <li><strong>Detailed Aero 2x (~4.5–6.5M cells):</strong> 2× finer mesh with 3 prism boundary layers hugging the truck &amp; mods (650 iterations) for tight gap/fairing validation.</li>
+              <li><strong>ULTIMATE (~13–17M cells):</strong> Ultra-fine level-4 roof/rack mesh, 3 prism layers, <strong>moving road &amp; spinning wheels</strong> (<code>rotatingWallVelocity</code>), 600-iter RANS + transient <strong>IDDES aeroacoustics</strong> resolving wind whistles up to 3.3 kHz with playable virtual microphone audio and 6-DOF moments.</li>
+            </ul>
+          </div>
+          <div class="card" style="background:#0d1320;">
+            <h3>Weight &amp; Balance / Tip-Over Physics</h3>
+            <ul style="color:#cbd5e1;line-height:1.7;padding-left:18px;margin:0;">
+              <li><strong>Exact 3D STL Centroids:</strong> Every accessory's mass center (X, Y, Z) and XZ side sail area are computed directly from its 3D geometry and shifted dynamically with lift kits &amp; tire sizes.</li>
+              <li><strong>Coil-Spring Body Roll:</strong> Models the Ridgeline's unibody suspension roll stiffness (65,000 N·m/rad) so elevated roof/lift loads lean realistically under lateral g-loads and crosswind gusts.</li>
+              <li><strong>Zero-Server Privacy:</strong> All 3D WebGL rendering, charts, and stability calculations run 100% locally in your browser with no uploads or tracking.</li>
+            </ul>
+          </div>
+        </div>
+        <div style="margin-top:14px;display:flex;gap:12px;flex-wrap:wrap;">
+          <a class="btn-primary" style="text-decoration:none;" href="https://tripofisch.com/windtunnel/">← Project Overview on TripoFisch.com</a>
+          <a class="btn-secondary" style="text-decoration:none;" href="https://github.com/TripoFisch/CFDplaying" target="_blank" rel="noopener">Source Code on GitHub ↗</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- IMAGE LIGHTBOX MODAL -->
+  <div id="img-lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
+    <button type="button" class="lightbox-nav prev" id="lb-prev" title="Previous slice (←)">‹</button>
+    <div class="lightbox-inner">
+      <div id="lb-slice-bar" class="lb-slice-bar hidden">
+        <div class="lb-seg">
+          <button type="button" class="lb-seg-btn lb-group-btn active" data-group="y">Side Slices (Y)</button>
+          <button type="button" class="lb-seg-btn lb-group-btn" data-group="z">Top-Down Slices (Z)</button>
+        </div>
+        <div class="lb-seg" id="lb-slice-pills"></div>
+        <div class="lb-seg">
+          <button type="button" class="lb-seg-btn lb-field-btn active" data-field="u_mag">Velocity |U|</button>
+          <button type="button" class="lb-seg-btn lb-field-btn" data-field="cp">Pressure Cp</button>
+          <button type="button" class="lb-seg-btn lb-field-btn" data-field="noise_db">Wind Noise dB</button>
+        </div>
+        <button type="button" class="lb-close-btn" id="lb-close-btn" title="Close (Esc)">✕</button>
+      </div>
+      <img id="lb-img" src="" alt="CFD Visualization" />
+      <div id="lb-caption" class="lightbox-caption"></div>
+    </div>
+    <button type="button" class="lightbox-nav next" id="lb-next" title="Next slice (→)">›</button>
+  </div>
+
+  <!-- INTERACTIVE 3D CFD FIELD VIEWER MODAL -->
+  <div id="viewer3d-modal" class="lightbox hidden" role="dialog" aria-modal="true">
+    <div class="v3d-shell">
+      <div class="v3d-header">
+        <div class="v3d-title-group">
+          <strong id="v3d-title">Interactive 3D Wind Tunnel</strong>
+          <span id="v3d-status" class="badge">Ready</span>
+        </div>
+        <div class="v3d-controls">
+          <label class="v3d-inline">
+            <span>Field:</span>
+            <select id="v3d-field">
+              <option value="cp">Surface Pressure Cp</option>
+              <option value="drag_density">Surface Drag Density (N/m²)</option>
+              <option value="u_mag">Flow Speed |U| (m/s)</option>
+              <option value="noise_db">Wind Noise Lw (dB)</option>
+            </select>
+          </label>
+          <label class="v3d-inline">
+            <span>Side Slice:</span>
+            <select id="v3d-y-slice">
+              <option value="">Off</option>
+              <option value="y3_centerline" selected>Centerline (Y=0)</option>
+            </select>
+          </label>
+          <label class="v3d-inline">
+            <span>Top Slice:</span>
+            <select id="v3d-z-slice">
+              <option value="">Off</option>
+              <option value="z1_roof">Roof / Rack Plane (Z)</option>
+            </select>
+          </label>
+          <label class="v3d-chk"><input type="checkbox" id="v3d-chk-truck" checked /> Truck</label>
+          <label class="v3d-chk"><input type="checkbox" id="v3d-chk-truck-solid" /> Solid Truck</label>
+          <label class="v3d-chk"><input type="checkbox" id="v3d-chk-wake" /> Wake Balloon</label>
+          <label class="v3d-chk"><input type="checkbox" id="v3d-chk-hotspots" checked /> Hotspots</label>
+          <label class="v3d-chk"><input type="checkbox" id="v3d-chk-wire" /> Wire</label>
+          <label class="v3d-inline" title="Slice Transparency">
+            <span>Slice α:</span>
+            <input type="range" id="v3d-opacity" min="0.2" max="1" step="0.05" value="0.90" />
+          </label>
+          <label class="v3d-inline" title="CFD Color Contrast Boost">
+            <span>Contrast:</span>
+            <input type="range" id="v3d-contrast" min="1.0" max="3.0" step="0.1" value="2.2" />
+          </label>
+          <button type="button" class="btn-danger" id="v3d-close">Close (Esc)</button>
+        </div>
+      </div>
+
+      <!-- 3D Smoke-Wand Streamers Control Strip -->
+      <div class="v3d-stream-bar">
+        <div class="v3d-rake-row">
+          <span class="v3d-rake-group">3D Streamers — Vertical Sheets (L→R):</span>
+          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_v1_driver_outer" /> Drv Outer</label>
+          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_v2_driver_quarter" /> Drv Qtr</label>
+          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_v2a_driver_inner" /> Drv Inner</label>
+          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_v3_centerline" checked /> Centerline</label>
+          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_v4a_pass_inner" /> Pass Inner</label>
+          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_v4_pass_quarter" /> Pass Qtr</label>
+          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_v5_pass_outer" /> Pass Outer</label>
+          <button type="button" class="btn-xs" id="v3d-rakes-all">All 13</button>
+          <button type="button" class="btn-xs" id="v3d-rakes-vert">Vert</button>
+          <button type="button" class="btn-xs" id="v3d-rakes-horiz">Horiz</button>
+          <button type="button" class="btn-xs" id="v3d-rakes-none">None</button>
+        </div>
+        <div class="v3d-rake-row">
+          <span class="v3d-rake-group">Horizontal Sheets (Low→High):</span>
+          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_h1_underbody" /> Underbody</label>
+          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_h_bumper" /> Bumper</label>
+          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_h_grille" /> Grille</label>
+          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_h2_doors" /> Doors/Mirrors</label>
+          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_h4_bed" /> Bed</label>
+          <label class="v3d-chk"><input type="checkbox" class="v3d-rake-chk" value="rake_h3_rack_gaps" checked /> Mid-Windshield</label>
+        </div>
+      </div>
+
+      <div class="v3d-stage" id="v3d-canvas-wrap">
+        <div class="v3d-cam-bar">
+          <button type="button" class="btn-xs" data-v3d-cam="iso">Iso Front</button>
+          <button type="button" class="btn-xs" data-v3d-cam="iso_rear">Iso Rear</button>
+          <button type="button" class="btn-xs" data-v3d-cam="side">Side</button>
+          <button type="button" class="btn-xs" data-v3d-cam="top">Top</button>
+          <button type="button" class="btn-xs" data-v3d-cam="front">Front</button>
+          <button type="button" class="btn-xs" data-v3d-cam="roof">Roof Close-Up</button>
+          <button type="button" class="btn-xs" data-v3d-cam="rack_gap">Rack &amp; Gap</button>
+        </div>
+        <div class="v3d-colorbar hidden" id="v3d-colorbar">
+          <div class="v3d-cb-title" id="v3d-cb-title">Pressure Cp</div>
+          <div class="v3d-cb-bar" id="v3d-cb-bar"></div>
+          <div class="v3d-cb-ticks">
+            <span id="v3d-cb-min">-1.0</span>
+            <span id="v3d-cb-mid">0.0</span>
+            <span id="v3d-cb-max">+1.0</span>
+          </div>
+        </div>
+        <div class="v3d-hint">Left-drag: orbit · Right-drag: pan · Scroll: zoom · Click Solution Hunter hotspots to jump straight here</div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js?v=1"></script>
+</body>
+</html>

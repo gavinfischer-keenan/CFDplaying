@@ -1,6 +1,15 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import {
+  buildFacetIndex,
+  canonicalBuildTitle,
+  canonicalRunLabel,
+  evaluateFacetState,
+  presetInfo,
+  shortPartName,
+  stanceLabelFromKey,
+} from './faceted.js?v=7';
 
 // ---------- Global State ----------
 const state = {
@@ -31,7 +40,26 @@ const state = {
   lastCompletedSig: '',
   lightboxItems: [],
   lightboxIndex: 0,
+  // Faceted Column-Box Configurator & Pin-to-Compare state
+  facetStance: null,            // null = unconstrained (stock for exact match)
+  facetPartIds: new Set(),
+  facetTier: 'all',
+  facetSelectedRunId: null,     // chosen tier when multiple exact runs exist
+  pinnedRunIds: [],             // ordered list of pinned run IDs for Multi-Compare
+  pinnedInitialized: false,
 };
+
+function getPartsById() {
+  return new Map((state.parts || []).map(p => [p.id, p]));
+}
+
+function cleanRunName(run, opts = {}) {
+  return canonicalRunLabel(run, getPartsById(), opts);
+}
+
+function cleanBuildName(run) {
+  return canonicalBuildTitle(run, getPartsById());
+}
 
 const TIRE_PRESETS_FALLBACK = {
   stock:   { label: 'Stock 245/60R18 (29.6" OD)', short: 'Stock 29.6"', od_in: 29.6, width_mm: 245, note: 'Factory Ridgeline touring all-season' },
@@ -1767,6 +1795,7 @@ async function refreshLiveTelemetry() {
 // ---------- Results & Aeroacoustics Tab ----------
 function populateResultSelectors() {
   const completed = state.runs.filter(r => r.status === 'completed');
+  const pMap = getPartsById();
   for (const selId of ['res-run-select', 'cmp-base', 'cmp-mod', 'multi-ref-run']) {
     const sel = el(selId);
     if (!sel) continue;
@@ -1775,14 +1804,20 @@ function populateResultSelectors() {
     for (const r of completed) {
       const opt = document.createElement('option');
       opt.value = r.id;
-      opt.textContent = `${r.name} (Cd ${r.metrics?.cd?.toFixed(3) ?? '—'}, ${r.config.speed_mph} mph)`;
+      opt.textContent = `${canonicalRunLabel(r, pMap, { includePreset: true })} (Cd ${r.metrics?.cd?.toFixed(3) ?? '—'}, ${r.config.speed_mph} mph)`;
       sel.appendChild(opt);
     }
     if (prev && completed.some(r => r.id === prev)) {
       sel.value = prev;
     } else if (selId === 'multi-ref-run' || selId === 'cmp-base') {
-      const asBuilt = completed.find(r => /as-built|00\./i.test(r.name) && /aero|quick/i.test(`${r.name} ${r.preset}`));
-      if (asBuilt) sel.value = asBuilt.id;
+      // Default baseline reference to stock Base Truck (prefer Quick Aero so solo Quick mods compare apples-to-apples!)
+      const stockQuick = completed.find(r => {
+        const mods = (r.part_ids || []).filter(id => pMap.get(id)?.role !== 'base' && id !== '2dba0a5255');
+        const st = r.config?.stance || {};
+        return mods.length === 0 && (!st.lift_in || st.lift_in === 0) && (!st.tire_size || st.tire_size === 'stock') && r.preset === 'quick_aero';
+      });
+      const stockAny = stockQuick || completed.find(r => /base truck/i.test(canonicalBuildTitle(r, pMap)));
+      if (stockAny) sel.value = stockAny.id;
     }
   }
   if (completed.length >= 2 && el('cmp-base').value === el('cmp-mod').value) {
@@ -1793,6 +1828,8 @@ function populateResultSelectors() {
     loadRunDetails(completed[0].id);
   }
   renderCompletedHistoryGrid(completed);
+  initDefaultPinnedRuns(completed);
+  renderFacetConfigurator(completed);
   renderMultiCompareControls(completed);
 
   // Also populate optional CFD coupling dropdown in Tab 5 (Weight & Balance)
@@ -1803,7 +1840,7 @@ function populateResultSelectors() {
     for (const r of completed) {
       const opt = document.createElement('option');
       opt.value = r.id;
-      opt.textContent = `${r.name} (Cl ${r.metrics?.cl?.toFixed(3) ?? '—'}, Yaw ${r.config.yaw_deg}°)`;
+      opt.textContent = `${canonicalRunLabel(r, pMap, { includePreset: true })} (Cl ${r.metrics?.cl?.toFixed(3) ?? '—'}, Yaw ${r.config.yaw_deg}°)`;
       wbSel.appendChild(opt);
     }
     if (prev && completed.some(r => r.id === prev)) wbSel.value = prev;
@@ -1813,6 +1850,7 @@ function populateResultSelectors() {
 function renderCompletedHistoryGrid(completed) {
   const host = el('res-history-grid');
   const cnt = el('res-history-count');
+  const pMap = getPartsById();
   if (cnt) cnt.textContent = String(completed.length);
   if (!host) return;
   if (!completed.length) {
@@ -1825,15 +1863,17 @@ function renderCompletedHistoryGrid(completed) {
     const cd = m.cd != null ? `Cd ${m.cd.toFixed(4)}` : '—';
     const drag = m.drag_n != null ? `${m.drag_n.toFixed(1)} N` : '';
     const sel = r.id === activeId ? ' active' : '';
+    const title = canonicalBuildTitle(r, pMap);
+    const pInfo = presetInfo(r.preset);
     return `
       <div class="res-hist-card${sel}" data-id="${r.id}">
         <div class="res-hist-top">
-          <strong title="${r.name}">${r.name}</strong>
+          <strong title="${title}">${title}</strong>
           <button type="button" class="btn-danger btn-del-hist" data-id="${r.id}" title="Delete completed run">×</button>
         </div>
         <div class="res-hist-meta">
           <span>${cd}${drag ? ` · ${drag}` : ''}</span>
-          <span>${r.preset} · ${r.config.speed_mph} mph</span>
+          <span class="tier-badge ${pInfo.cls}">${pInfo.short}</span>
         </div>
       </div>
     `;
@@ -1863,37 +1903,271 @@ function renderCompletedHistoryGrid(completed) {
   });
 }
 
-function renderMultiCompareControls(completed) {
-  const host = el('multi-runs-checks');
-  if (!host) return;
+// ---------- Faceted Column-Box Configurator & Pin-to-Compare ----------
+function initDefaultPinnedRuns(completed) {
+  const valid = new Set(completed.map(r => r.id));
+  state.pinnedRunIds = state.pinnedRunIds.filter(id => valid.has(id));
+  if (state.pinnedInitialized || !completed.length) return;
+  state.pinnedInitialized = true;
+  const idx = buildFacetIndex(completed, state.parts);
+  // Start with a clean, curated set: Base Truck (Quick) + top 5 lowest-drag Quick builds + TrueAsBuilt (Quick)
+  const quickRuns = idx.records.filter(r => r.preset === 'quick_aero' && r.run.metrics?.drag_n != null);
+  const picks = [];
+  const stockBase = quickRuns.find(r => r.modIds.length === 0 && r.stanceKey === 'stock');
+  if (stockBase) picks.push(stockBase.id);
+  const sortedQuick = [...quickRuns].sort((a, b) => a.run.metrics.drag_n - b.run.metrics.drag_n);
+  for (const r of sortedQuick.slice(0, 6)) {
+    if (!picks.includes(r.id)) picks.push(r.id);
+  }
+  const tab = quickRuns.find(r => r.modIds.length >= 8);
+  if (tab && !picks.includes(tab.id)) picks.push(tab.id);
+  if (!picks.length) picks.push(...completed.slice(0, 6).map(r => r.id));
+  state.pinnedRunIds = picks;
+}
+
+function togglePinRun(runId) {
+  if (!runId) return;
+  const i = state.pinnedRunIds.indexOf(runId);
+  if (i >= 0) state.pinnedRunIds.splice(i, 1);
+  else state.pinnedRunIds.push(runId);
+  const completed = state.runs.filter(r => r.status === 'completed');
+  renderFacetConfigurator(completed);
+  renderMultiCompareControls(completed);
+}
+
+function renderFacetConfigurator(completed) {
+  const grid = el('facet-columns-grid');
+  const activeStrip = el('facet-active-strip');
+  const matchBanner = el('facet-match-banner');
+  if (!grid || !activeStrip || !matchBanner) return;
+
   if (!completed.length) {
-    host.innerHTML = '<span class="hint">Completed runs will appear here for full multi-setup comparison plots.</span>';
+    activeStrip.innerHTML = '<span class="facet-base-pill">Base Truck</span><span class="hint">Complete a CFD run to populate the configurator.</span>';
+    matchBanner.innerHTML = '';
+    grid.innerHTML = '';
     return;
   }
-  // Preserve unchecked selections if already rendered
-  const existing = new Map();
-  host.querySelectorAll('.multi-run-chk').forEach(c => existing.set(c.value, c.checked));
-  host.innerHTML = completed.map(r => {
-    const chk = existing.has(r.id) ? existing.get(r.id) : true;
-    return `
-      <label class="multi-run-chip">
-        <input type="checkbox" class="multi-run-chk" value="${r.id}" ${chk ? 'checked' : ''} />
-        <span>${r.name}</span>
-      </label>
+
+  const index = buildFacetIndex(completed, state.parts);
+  const evalState = evaluateFacetState(index, {
+    selectedStance: state.facetStance,
+    selectedPartIds: state.facetPartIds,
+    tierFilter: state.facetTier,
+  });
+
+  // Update Tier pill active states
+  document.querySelectorAll('#facet-tier-pills .facet-tier-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.tier === state.facetTier);
+  });
+
+  // 1. Active Selection Breadcrumb Strip
+  const crumbs = ['<span class="facet-base-pill">Base Truck</span>'];
+  if (state.facetStance && state.facetStance !== 'stock') {
+    crumbs.push(`<button type="button" class="facet-crumb" data-remove-stance="1">${stanceLabelFromKey(state.facetStance)} <span>×</span></button>`);
+  } else if (state.facetStance === 'stock') {
+    crumbs.push(`<button type="button" class="facet-crumb" data-remove-stance="1">Stock Height &amp; Tires <span>×</span></button>`);
+  }
+  for (const pid of state.facetPartIds) {
+    const p = index.partsById.get(pid);
+    crumbs.push(`<button type="button" class="facet-crumb" data-remove-part="${pid}">${shortPartName(p?.name || pid)} <span>×</span></button>`);
+  }
+  if (state.facetPartIds.size === 0 && !state.facetStance) {
+    crumbs.push(`<span class="hint">Showing all ${evalState.pool.length} completed runs — click any accessory or stance box below to filter</span>`);
+  } else {
+    crumbs.push(`<span class="hint">${evalState.compatibleRuns.length} compatible run${evalState.compatibleRuns.length === 1 ? '' : 's'}</span>`);
+  }
+  activeStrip.innerHTML = crumbs.join('');
+
+  activeStrip.querySelectorAll('[data-remove-stance]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.facetStance = null;
+      state.facetSelectedRunId = null;
+      renderFacetConfigurator(state.runs.filter(r => r.status === 'completed'));
+    });
+  });
+  activeStrip.querySelectorAll('[data-remove-part]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.facetPartIds.delete(btn.dataset.removePart);
+      state.facetSelectedRunId = null;
+      renderFacetConfigurator(state.runs.filter(r => r.status === 'completed'));
+    });
+  });
+
+  // 2. Live Match Banner (Exact Match vs Compatible Subset Builds)
+  const refRun = state.runs.find(r => r.id === el('multi-ref-run')?.value) || completed[0];
+  const refDrag = refRun?.metrics?.drag_n || 0;
+  const refMpg = parseFloat(el('multi-ref-mpg')?.value || '21.0');
+  const refGal100 = 100.0 / refMpg;
+
+  if (evalState.exactRuns.length > 0) {
+    let activeRec = evalState.exactRuns.find(r => r.id === state.facetSelectedRunId) || evalState.exactRuns[0];
+    state.facetSelectedRunId = activeRec.id;
+    const m = activeRec.run.metrics || {};
+    const dDrag = refDrag ? (m.drag_n - refDrag) : 0;
+    const dPct = refDrag ? (100 * dDrag / refDrag) : 0;
+    const dGal = (m.aero_gal_per_100mi || 0) - (refRun?.metrics?.aero_gal_per_100mi || 0);
+    const estMpg = 100.0 / Math.max(0.5, refGal100 + dGal);
+    const isPinned = state.pinnedRunIds.includes(activeRec.id);
+    const tierBtns = evalState.exactRuns.length > 1
+      ? `<div class="facet-tier-pills" style="margin-top:6px;">` +
+        evalState.exactRuns.map(er => {
+          const pi = presetInfo(er.preset);
+          return `<button type="button" class="facet-tier-btn${er.id === activeRec.id ? ' active' : ''}" data-pick-exact="${er.id}">${pi.short} (${er.run.metrics?.drag_n?.toFixed(0) ?? '—'} N)</button>`;
+        }).join('') + `</div>`
+      : '';
+
+    matchBanner.innerHTML = `
+      <div class="facet-match-banner">
+        <div>
+          <div class="facet-match-title">
+            ${activeRec.title}
+            <span class="tier-badge ${presetInfo(activeRec.preset).cls}" style="margin-left:6px;">${activeRec.presetShort}</span>
+          </div>
+          <div class="facet-match-kpis">
+            <span>Cd <strong>${m.cd?.toFixed(4) ?? '—'}</strong></span>
+            <span>Drag <strong>${m.drag_n?.toFixed(1) ?? '—'} N</strong> (${dDrag >= 0 ? '+' : ''}${dDrag.toFixed(1)} N / ${dPct >= 0 ? '+' : ''}${dPct.toFixed(1)}%)</span>
+            <span>Est. Hwy <strong>${estMpg.toFixed(2)} MPG</strong></span>
+            <span>Power <strong>${m.aero_power_hp?.toFixed(1) ?? '—'} HP</strong></span>
+          </div>
+          ${tierBtns}
+        </div>
+        <div class="facet-match-actions">
+          <button type="button" class="${isPinned ? 'btn-secondary' : 'btn-primary'}" id="btn-facet-pin-exact">${isPinned ? '✓ Pinned in Compare' : '+ Pin to Compare'}</button>
+          <button type="button" class="btn-secondary" id="btn-facet-inspect-exact">Inspect Full Run →</button>
+        </div>
+      </div>
     `;
-  }).join('');
-  host.querySelectorAll('.multi-run-chk').forEach(c => c.addEventListener('change', renderMultiComparePlots));
+    matchBanner.querySelectorAll('[data-pick-exact]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.facetSelectedRunId = btn.dataset.pickExact;
+        renderFacetConfigurator(state.runs.filter(r => r.status === 'completed'));
+      });
+    });
+    el('btn-facet-pin-exact')?.addEventListener('click', () => togglePinRun(activeRec.id));
+    el('btn-facet-inspect-exact')?.addEventListener('click', () => {
+      if (el('res-run-select')) el('res-run-select').value = activeRec.id;
+      loadRunDetails(activeRec.id);
+      renderCompletedHistoryGrid(state.runs.filter(r => r.status === 'completed'));
+      switchTab('results');
+    });
+  } else if (evalState.uniqueCompatibleBuilds.length > 0) {
+    matchBanner.innerHTML = `
+      <div class="facet-match-banner subset">
+        <div style="width:100%;">
+          <div class="facet-match-title">Subset Match — ${evalState.uniqueCompatibleBuilds.length} Tested Build${evalState.uniqueCompatibleBuilds.length === 1 ? '' : 's'} Include Your Selection</div>
+          <div class="hint" style="margin-top:2px;">Keep clicking highlighted accessories below to complete the build, or jump directly to a matching tested run:</div>
+          <div class="facet-subset-list">
+            ${evalState.uniqueCompatibleBuilds.slice(0, 6).map(rec => `
+              <button type="button" class="facet-subset-btn" data-select-build="${rec.id}">
+                ${rec.title} · ${rec.run.metrics?.drag_n?.toFixed(0) ?? '—'} N (${rec.presetShort}) →
+              </button>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+    matchBanner.querySelectorAll('[data-select-build]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const rec = index.records.find(r => r.id === btn.dataset.selectBuild);
+        if (!rec) return;
+        state.facetStance = rec.stanceKey === 'stock' ? null : rec.stanceKey;
+        state.facetPartIds = new Set(rec.modIds);
+        state.facetSelectedRunId = rec.id;
+        renderFacetConfigurator(state.runs.filter(r => r.status === 'completed'));
+      });
+    });
+  } else {
+    matchBanner.innerHTML = `
+      <div class="facet-match-banner subset">
+        <div class="facet-match-title">No completed runs match this filter tier. Switch to "All Tiers" or reset.</div>
+      </div>
+    `;
+  }
+
+  // 3. Render the 6 Grouped Column Boxes (incompatible options cleanly grayed out & disabled!)
+  grid.innerHTML = evalState.columns.map(col => `
+    <div class="facet-col">
+      <div class="facet-col-head">
+        <span class="facet-col-title">${col.icon} ${col.label}</span>
+        <span class="facet-col-count">${col.availCount}/${col.options.length}</span>
+      </div>
+      <div class="facet-col-list">
+        ${col.options.map(opt => `
+          <button type="button"
+            class="facet-opt${opt.selected ? ' selected' : ''}${!opt.available ? ' disabled' : ''}"
+            data-facet-kind="${opt.kind}"
+            data-facet-id="${opt.id}"
+            title="${opt.fullName}${opt.available ? ` (${opt.runCount} compatible run${opt.runCount === 1 ? '' : 's'})` : ' — not tested with current selection'}"
+            ${!opt.available ? 'disabled' : ''}>
+            <span>${opt.label}</span>
+            <span class="facet-opt-cnt">${opt.available ? opt.runCount : '—'}</span>
+          </button>
+        `).join('')}
+      </div>
+    </div>
+  `).join('');
+
+  grid.querySelectorAll('.facet-opt:not(:disabled)').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const kind = btn.dataset.facetKind;
+      const id = btn.dataset.facetId;
+      state.facetSelectedRunId = null;
+      if (kind === 'stance') {
+        state.facetStance = (state.facetStance === id) ? null : id;
+      } else {
+        if (state.facetPartIds.has(id)) state.facetPartIds.delete(id);
+        else state.facetPartIds.add(id);
+      }
+      renderFacetConfigurator(state.runs.filter(r => r.status === 'completed'));
+    });
+  });
+}
+
+function renderMultiCompareControls(completed) {
+  const tray = el('pin-tray');
+  const cntBadge = el('pin-count-badge');
+  const pMap = getPartsById();
+  if (!tray) return;
+
+  const valid = new Map(completed.map(r => [r.id, r]));
+  state.pinnedRunIds = state.pinnedRunIds.filter(id => valid.has(id));
+  if (cntBadge) cntBadge.textContent = `${state.pinnedRunIds.length} Pinned`;
+
+  const refId = el('multi-ref-run')?.value;
+  if (!state.pinnedRunIds.length) {
+    tray.innerHTML = '<span class="hint">No builds pinned yet — click <strong>+ Pin to Compare</strong> in the Column Selector above or pick a quick preset button.</span>';
+  } else {
+    tray.innerHTML = state.pinnedRunIds.map(id => {
+      const r = valid.get(id);
+      const isRef = id === refId;
+      const pi = presetInfo(r.preset);
+      return `
+        <span class="pin-chip${isRef ? ' is-ref' : ''}">
+          ${isRef ? '<span class="badge badge-cyan" style="padding:1px 5px;font-size:9.5px;">REF</span>' : ''}
+          <span>${canonicalBuildTitle(r, pMap)}</span>
+          <span class="tier-badge ${pi.cls}">${pi.short}</span>
+          <button type="button" class="pin-chip-x" data-unpin="${id}" title="Remove from comparison">×</button>
+        </span>
+      `;
+    }).join('');
+    tray.querySelectorAll('[data-unpin]').forEach(btn => {
+      btn.addEventListener('click', () => togglePinRun(btn.dataset.unpin));
+    });
+  }
   renderMultiComparePlots();
 }
 
 function renderMultiComparePlots() {
-  const host = el('multi-runs-checks');
-  if (!host) return;
-  const checkedIds = new Set(Array.from(host.querySelectorAll('.multi-run-chk:checked')).map(c => c.value));
-  const runs = state.runs.filter(r => r.status === 'completed' && checkedIds.has(r.id) && r.metrics?.cd !== undefined);
   const tableWrap = el('multi-table-wrap');
+  if (!tableWrap) return;
+  const pMap = getPartsById();
+  const pinnedSet = new Set(state.pinnedRunIds);
+  const runs = state.runs.filter(r => r.status === 'completed' && pinnedSet.has(r.id) && r.metrics?.cd !== undefined);
   if (!runs.length) {
-    tableWrap.innerHTML = '<div class="empty-state">Check one or more completed runs above to plot multi-setup comparisons.</div>';
+    tableWrap.innerHTML = '<div class="empty-state">Pin one or more builds above to compare drag, MPG, wind noise, and component breakdown.</div>';
+    for (const id of ['multi-drag-chart', 'multi-pareto-chart', 'multi-parts-chart', 'multi-acoustics-chart']) {
+      if (el(id)) el(id).innerHTML = '';
+    }
     return;
   }
 
@@ -1918,7 +2192,9 @@ function renderMultiComparePlots() {
     const noiseNum = ac.available ? ac.max_oaspl_dba : ac.broadband_roof_peak_db;
     const noiseLabel = ac.available ? `${ac.max_oaspl_dba} dBA` : (ac.broadband_roof_peak_db != null ? `${ac.broadband_roof_peak_db} dB (BB)` : '—');
     const whistleTxt = ac.top_whistle ? `${ac.top_whistle.frequency_hz} Hz` : '—';
-    return { run: r, m, dDrag, dPct, dHp, estMpg, dMpg, noiseNum, noiseLabel, whistleTxt };
+    const label = canonicalBuildTitle(r, pMap);
+    const pInfo = presetInfo(r.preset);
+    return { run: r, label, pInfo, m, dDrag, dPct, dHp, estMpg, dMpg, noiseNum, noiseLabel, whistleTxt };
   });
 
   const fmtSign = (v, dec = 1) => `${v > 0 ? '+' : ''}${v.toFixed(dec)}`;
@@ -1926,7 +2202,8 @@ function renderMultiComparePlots() {
     <table class="data-table">
       <thead>
         <tr>
-          <th>Rank / Setup</th>
+          <th>Rank / Build</th>
+          <th>Tier</th>
           <th>Cd</th>
           <th>CdA [m²]</th>
           <th>Drag [N]</th>
@@ -1940,7 +2217,8 @@ function renderMultiComparePlots() {
       <tbody>
         ${rows.map((x, idx) => `
           <tr>
-            <td><strong>#${idx + 1} ${x.run.name}</strong>${x.run.id === refRun.id ? ' <span class="badge badge-cyan">REF</span>' : ''}</td>
+            <td><strong>#${idx + 1} ${x.label}</strong>${x.run.id === refRun.id ? ' <span class="badge badge-cyan">REF</span>' : ''}</td>
+            <td><span class="tier-badge ${x.pInfo.cls}">${x.pInfo.short}</span></td>
             <td>${x.m.cd.toFixed(4)}</td>
             <td>${x.m.cda_m2.toFixed(3)}</td>
             <td><strong>${x.m.drag_n.toFixed(1)}</strong></td>
@@ -1956,10 +2234,11 @@ function renderMultiComparePlots() {
   `;
 
   // 1. Multi-Setup Drag Force Bar Chart (sorted lowest -> highest)
+  const chartNames = rows.map(x => `${x.label} [${x.pInfo.short}]`);
   Plotly.react('multi-drag-chart', [{
     type: 'bar',
     orientation: 'h',
-    y: rows.map(x => x.run.name).reverse(),
+    y: chartNames.slice().reverse(),
     x: rows.map(x => x.m.drag_n).reverse(),
     text: rows.map(x => `${x.m.drag_n.toFixed(0)} N · ${x.estMpg.toFixed(1)} MPG`).reverse(),
     textposition: 'auto',
@@ -1967,10 +2246,10 @@ function renderMultiComparePlots() {
       color: rows.map(x => x.run.id === refRun.id ? '#38bdf8' : (x.dDrag <= 0 ? '#22c55e' : '#f59e0b')).reverse(),
     },
   }], {
-    title: { text: 'Total Aero Drag Across All Setups (Lower = Better)', font: { size: 12, color: '#e2e8f0' } },
+    title: { text: 'Total Aero Drag Across Pinned Builds (Lower = Better)', font: { size: 12, color: '#e2e8f0' } },
     paper_bgcolor: '#131926', plot_bgcolor: '#0d1117',
     font: { color: '#cbd5e1', size: 11 },
-    margin: { l: 210, r: 20, t: 36, b: 40 },
+    margin: { l: 240, r: 20, t: 36, b: 40 },
     xaxis: { title: 'Total Drag Force [N]', gridcolor: '#1e293b' },
   }, { displayModeBar: false, responsive: true });
 
@@ -1982,7 +2261,7 @@ function renderMultiComparePlots() {
       mode: 'markers+text',
       x: noiseRows.map(x => x.m.drag_n),
       y: noiseRows.map(x => x.noiseNum),
-      text: noiseRows.map((x, i) => `#${i + 1} ${x.run.name.slice(0, 26)}`),
+      text: noiseRows.map((x, i) => `#${i + 1} ${x.label.slice(0, 26)}`),
       textposition: 'top center',
       marker: {
         size: 13,
@@ -2001,17 +2280,17 @@ function renderMultiComparePlots() {
     el('multi-pareto-chart').innerHTML = '<div class="empty-state">Noise tradeoff chart populates once runs have acoustic data.</div>';
   }
 
-  // 3. Stacked Per-Component Drag Breakdown across ALL selected setups
+  // 3. Stacked Per-Component Drag Breakdown across ALL pinned builds
   const partNames = Array.from(new Set(rows.flatMap(x => (x.m.part_breakdown || []).map(p => p.name))));
   if (partNames.length) {
     const stackTraces = partNames.map(pname => ({
       type: 'bar',
-      name: pname,
-      x: rows.map(x => x.run.name),
+      name: shortPartName(pname),
+      x: chartNames,
       y: rows.map(x => (x.m.part_breakdown || []).find(p => p.name === pname)?.drag_n || 0),
     }));
     Plotly.react('multi-parts-chart', stackTraces, {
-      title: { text: 'Per-Component Drag Breakdown Across Setups [N]', font: { size: 12, color: '#e2e8f0' } },
+      title: { text: 'Per-Component Drag Breakdown Across Pinned Builds [N]', font: { size: 12, color: '#e2e8f0' } },
       barmode: 'stack',
       paper_bgcolor: '#131926', plot_bgcolor: '#0d1117',
       font: { color: '#cbd5e1', size: 10.5 },
@@ -2021,16 +2300,15 @@ function renderMultiComparePlots() {
     }, { displayModeBar: false, responsive: true });
   }
 
-  // 4. Multi-Run Acoustic FFT Overlay (for all selected Whistle Hunter transient runs)
+  // 4. Multi-Run Acoustic FFT Overlay (for all pinned transient runs)
   const acRuns = rows.filter(x => x.m.acoustics?.available && x.m.acoustics.probes?.length);
   if (acRuns.length) {
     const fftTraces = acRuns.map(x => {
-      // Pick roof_mid_rack if available, else loudest probe
       const pr = x.m.acoustics.probes.find(p => p.name === 'roof_mid_rack') || x.m.acoustics.probes[0];
       return {
         x: pr.freqs_hz,
         y: pr.spl_dba,
-        name: `${x.run.name} (${pr.oaspl_dba} dBA)`,
+        name: `${x.label} (${pr.oaspl_dba} dBA)`,
         mode: 'lines',
       };
     });
@@ -2044,7 +2322,7 @@ function renderMultiComparePlots() {
       legend: { orientation: 'h', y: -0.28 },
     }, { displayModeBar: false, responsive: true });
   } else {
-    el('multi-acoustics-chart').innerHTML = '<div class="empty-state">Run 2+ Whistle Hunter presets in a batch to overlay their multi-setup FFT noise spectra here.</div>';
+    el('multi-acoustics-chart').innerHTML = '<div class="empty-state">Pin 1+ ULTIMATE / Whistle Hunter transient runs to overlay their FFT noise spectra here.</div>';
   }
 }
 
@@ -3142,9 +3420,67 @@ function bindEvents() {
       el('btn-launch-batch').disabled = false;
     }
   });
-  el('btn-multi-refresh')?.addEventListener('click', renderMultiComparePlots);
-  el('multi-ref-run')?.addEventListener('change', renderMultiComparePlots);
-  el('multi-ref-mpg')?.addEventListener('change', renderMultiComparePlots);
+  el('multi-ref-run')?.addEventListener('change', () => {
+    const completed = state.runs.filter(r => r.status === 'completed');
+    renderFacetConfigurator(completed);
+    renderMultiCompareControls(completed);
+  });
+  el('multi-ref-mpg')?.addEventListener('change', () => {
+    const completed = state.runs.filter(r => r.status === 'completed');
+    renderFacetConfigurator(completed);
+    renderMultiComparePlots();
+  });
+
+  // Faceted Column-Box Configurator & Pin Tray quick buttons
+  document.querySelectorAll('#facet-tier-pills .facet-tier-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.facetTier = btn.dataset.tier;
+      state.facetSelectedRunId = null;
+      renderFacetConfigurator(state.runs.filter(r => r.status === 'completed'));
+    });
+  });
+  el('btn-facet-reset')?.addEventListener('click', () => {
+    state.facetStance = null;
+    state.facetPartIds.clear();
+    state.facetSelectedRunId = null;
+    renderFacetConfigurator(state.runs.filter(r => r.status === 'completed'));
+  });
+  const applyPinPreset = (filterFn) => {
+    const completed = state.runs.filter(r => r.status === 'completed');
+    const idx = buildFacetIndex(completed, state.parts);
+    const refId = el('multi-ref-run')?.value;
+    const next = refId ? [refId] : [];
+    for (const rec of filterFn(idx)) {
+      if (!next.includes(rec.id)) next.push(rec.id);
+    }
+    state.pinnedRunIds = next;
+    renderFacetConfigurator(completed);
+    renderMultiCompareControls(completed);
+  };
+  el('btn-pin-top8')?.addEventListener('click', () => applyPinPreset(idx =>
+    idx.records.filter(r => r.preset === 'quick_aero' && r.run.metrics?.drag_n != null)
+      .sort((a, b) => a.run.metrics.drag_n - b.run.metrics.drag_n)
+      .slice(0, 8)
+  ));
+  el('btn-pin-covers')?.addEventListener('click', () => applyPinPreset(idx =>
+    idx.records.filter(r => r.preset === 'quick_aero' && r.modIds.length === 1 && idx.groupBuckets.get('covers').some(o => o.id === r.modIds[0]))
+  ));
+  el('btn-pin-racks')?.addEventListener('click', () => applyPinPreset(idx =>
+    idx.records.filter(r => r.preset === 'quick_aero' && r.modIds.some(id =>
+      idx.groupBuckets.get('bed_racks').some(o => o.id === id) ||
+      idx.groupBuckets.get('roof_racks').some(o => o.id === id) ||
+      idx.groupBuckets.get('cargo_tents').some(o => o.id === id)
+    ) && r.modIds.length <= 2)
+  ));
+  el('btn-pin-all-solo')?.addEventListener('click', () => applyPinPreset(idx =>
+    idx.records.filter(r => r.preset === 'quick_aero' && r.modIds.length <= 1)
+  ));
+  el('btn-pin-clear')?.addEventListener('click', () => {
+    state.pinnedRunIds = [];
+    const completed = state.runs.filter(r => r.status === 'completed');
+    renderFacetConfigurator(completed);
+    renderMultiCompareControls(completed);
+  });
 
   // Lightbox + Static Slice Switcher controls (click image or backdrop to close; bar buttons stay open!)
   el('img-lightbox').addEventListener('click', (e) => {
